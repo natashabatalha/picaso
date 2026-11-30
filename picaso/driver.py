@@ -13,6 +13,7 @@ from .parameterizations import Parameterize,cloud_averaging
 from .references import get_citations
 
 import warnings
+import re
 import tomllib 
 import toml
 import shutil
@@ -646,33 +647,77 @@ def prior_finder(d):
     return sections
 
 def hypercube(u, fitpars,param_tools=None):
+    """Transform the unit cube; uniform bounds may be 'parameter.path +/- number'.
+
+    References use sampled values after any ``log = true`` conversion. Paths
+    are the keys returned by prior_finder (without the ``retrieval.`` prefix).
+    """
     x=np.empty(len(u))
-    for i,key in enumerate(fitpars.keys()):
-        if fitpars[key]['prior'] == 'uniform':
-            minn=fitpars[key]['uniform_kwargs']['min']
-            maxx=fitpars[key]['uniform_kwargs']['max']
-            x[i] = minn+(maxx-minn)*u[i]
-        elif fitpars[key]['prior'] == 'gaussian':
-            mean=fitpars[key]['gaussian_kwargs']['mean']
-            std=fitpars[key]['gaussian_kwargs']['std']
-            x[i]=stats.norm.ppf(u[i], loc=mean, scale=std)
-        elif fitpars[key]['prior'] == 'xarray_grid':
-            if param_tools is None:
-                raise ValueError("param_tools must be provided to hypercube to use xarray_grid prior")
-            param_name = key.split('.')[-1]
-            grid_name = param_tools.grid_name
-            grid_parameters_unique = param_tools.interp_params[grid_name]['grid_parameters_unique']
-            if param_name not in grid_parameters_unique:
-                raise ValueError(f"Parameter '{param_name}' not found in grid '{grid_name}' unique parameters.")
-            values = grid_parameters_unique[param_name]
-            minn = np.min(values)
-            maxx = np.max(values)
-            x[i] = minn + (maxx - minn) * u[i]
-        else:
-            raise Exception('Prior type not available')
-        if fitpars[key]['log'] == True or fitpars[key]['log'] == 'True':
-            x[i]=10**x[i]  
+    sampled = {}
+
+    def bound(value):
+        if not isinstance(value, str):
+            return value
+        match = re.fullmatch(
+            r'\s*([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)\s*(?:([+-])\s*(\d+(?:\.\d*)?|\.\d+)([eE][+-]?\d+)?)?\s*', value)
+        if match is None:
+            raise ValueError(f"Invalid prior bound {value!r}; use a parameter path optionally followed by + or - a number")
+        path, sign, number, exponent = match.groups()
+        if path not in fitpars:
+            raise ValueError(f"Unknown parameter {path!r} in prior bound {value!r}")
+        if path not in sampled:
+            raise KeyError(path)  # Defer until this parameter has been sampled.
+        offset = float(number + (exponent or '')) if number else 0.0
+        return sampled[path] + (-offset if sign == '-' else offset)
+
+    pending = list(enumerate(fitpars))
+    while pending:
+        deferred = []
+        for i, key in pending:
+            if fitpars[key]['prior'] == 'uniform':
+                try:
+                    minn = bound(fitpars[key]['uniform_kwargs']['min'])
+                    maxx = bound(fitpars[key]['uniform_kwargs']['max'])
+                except KeyError:
+                    deferred.append((i, key))
+                    continue
+                if not np.isfinite(minn) or not np.isfinite(maxx) or maxx < minn:
+                    raise ValueError(f"Invalid uniform prior bounds for {key}: [{minn}, {maxx}]")
+            # Keep the original parameter order in the returned vector.
+            x[i] = _sample_prior(u[i], key, fitpars, param_tools, minn if fitpars[key]['prior'] == 'uniform' else None,
+                                 maxx if fitpars[key]['prior'] == 'uniform' else None)
+            sampled[key] = x[i]
+        if len(deferred) == len(pending):
+            raise ValueError('Circular prior dependencies: ' + ', '.join(key for _, key in deferred))
+        pending = deferred
     return x
+
+
+def _sample_prior(u, key, fitpars, param_tools, minn=None, maxx=None):
+    """Sample one prior after resolving its bounds."""
+    if fitpars[key]['prior'] == 'uniform':
+        value = minn+(maxx-minn)*u
+    elif fitpars[key]['prior'] == 'gaussian':
+        mean=fitpars[key]['gaussian_kwargs']['mean']
+        std=fitpars[key]['gaussian_kwargs']['std']
+        value=stats.norm.ppf(u, loc=mean, scale=std)
+    elif fitpars[key]['prior'] == 'xarray_grid':
+        if param_tools is None:
+            raise ValueError("param_tools must be provided to hypercube to use xarray_grid prior")
+        param_name = key.split('.')[-1]
+        grid_name = param_tools.grid_name
+        grid_parameters_unique = param_tools.interp_params[grid_name]['grid_parameters_unique']
+        if param_name not in grid_parameters_unique:
+            raise ValueError(f"Parameter '{param_name}' not found in grid '{grid_name}' unique parameters.")
+        values = grid_parameters_unique[param_name]
+        minn = np.min(values)
+        maxx = np.max(values)
+        value = minn + (maxx - minn) * u
+    else:
+        raise Exception('Prior type not available')
+    if fitpars[key]['log'] == True or fitpars[key]['log'] == 'True':
+        value=10**value
+    return value
 
 
 def _wvl_offset_to_micron(wvl_offset, obs_key, config):
