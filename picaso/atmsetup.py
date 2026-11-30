@@ -421,53 +421,20 @@ class ATMSETUP():
         ----------
         molecule : str or list
             any molecule string e.g. "H2O", "CH4" etc "TiO" or ["H2O", 'CH4']
-            Isotopologues should be specified with a dash separating the 
-            elemtents. E.g. 12C-16O2 or 13C-16O2. If you only want to specify one 
-            then you would have 12C-O2. 
+            Isotopologues give the mass number before each element, with a dash
+            (or underscore) separating the isotope groups. E.g. 12C-16O2, 13C-18O2,
+            1H2-16O or 12C_16O2. If you only want to specify one then you would
+            have 12C-O2. Deuterium can be written as D, e.g. HDO. Ions keep their
+            charge, e.g. H3+ or H-. See `molecular_weight`.
 
         Returns
         -------
         dict 
             molecule as keys with molecular weights as value
         """    
-        weights = {}
-        separator='_' #e.g. C_16O2 NOT C-16O2
         if not isinstance(molecule,list):
                 molecule = [molecule]
-                
-        for i in molecule:
-            totmass = 0
-            #this indicates the user has specified the isotope
-            if separator in i: 
-                elements = [separate_molecule_name(j) for j in i.split(separator)]
-            else:    
-                elements = separate_molecule_name(i)
-
-            for iele in elements:
-                if isinstance(iele,list):
-                    #this is the user's specified isotope
-                    if len(iele)==1:
-                        iele = iele[0]
-                        iso_num = 'main'
-                    else:
-                        iso_num = int(iele[0])
-                        iele = iele[1]
-                else: 
-                    iso_num = 'main'
-
-                sep = separate_string_number(iele)
-                if len(sep)==1:
-                    el, num = sep[0], 1
-                else: 
-                    el, num = sep
-                #default isotope
-                if iso_num=='main':
-                    #select the main isotope off according to that with the highest relative abundance
-                    main_iso = np.argmax([ele[el].isotopes[i].abundance for i in ele[el].isotopes.keys()])
-                    iso_num = list(ele[el].isotopes.keys())[main_iso] 
-                totmass += ele[el].isotopes[iso_num].mass*float(num)
-
-            weights[i]=totmass
+        weights = {i: molecular_weight(i) for i in molecule}
         
         return weights
 
@@ -592,92 +559,6 @@ class ATMSETUP():
 
         self.level['scale_height'] = self.c.k_b * tlevel / (mmw * gravity)
 
-    def get_altitude_deprecate(self, p_reference=1,constant_gravity=False):
-        """
-        Calculates z and gravity  
-
-        Parameters
-        ----------
-        p_reference : float
-            Reference pressure for radius. (bars)
-        constant_gravity : bool 
-            creates zero altitude dependence in the height
-        """
-        #convert to dyn/cm2
-        p_reference = p_reference*self.c.pconv
-
-        if np.isnan(self.planet.radius):
-            constant_gravity = True
-        #set zero arays of things we want out 
-        nlevel = self.c.nlevel
-
-        mmw = self.level['mmw'] * self.c.amu #make sure mmw in grams
-        tlevel = self.level['temperature']
-        plevel = self.level['pressure']
-        
-        if p_reference >= np.max(plevel):
-            p_reference = np.max(plevel)
-        else: 
-            #choose a reference pressure that is on the 
-            #user specified pressure grid
-            #if you dont do this your model becomes 
-            #highly sensitive to # of layers used 
-            p_reference = plevel[plevel>=p_reference][0]
-
-        z = np.zeros(np.shape(tlevel)) + self.planet.radius
-        dz = np.zeros(np.shape(tlevel)) 
-        gravity = np.zeros(np.shape(tlevel))  
-        scale_h_all = np.zeros(np.shape(tlevel))
-        #unique avoids duplicates for 3d grids where pressure is repeated for ngangle,ntangle
-        #would break for nonuniform pressure grids 
-        indx = np.unique(np.where(plevel>p_reference)[0]) 
-        #if there are any pressures less than the reference pressure
-
-        #first for pressures higher than the reference pressure (depth so the latter part of the array)
-        if len(indx)>0:
-            for i in indx-1:
-                if constant_gravity:
-                    gravity[i] = self.planet.gravity
-                else:
-                    gravity[i] = self.c.G * self.planet.mass / ( z[i] )**2
-
-                scale_h = self.c.k_b * tlevel[i] / (mmw[i] * gravity[i])
-                dz[i] = scale_h * (np.log(plevel[i+1] / plevel[i])) #from eddysed
-                z[i+1] = z[i] - dz[i]
-
-                scale_h_all[i]=scale_h
-
-
-        #this would be everything  below the reference pressure, or at low pressures, or at high altitudes 
-        for i in np.unique(np.where(plevel<=p_reference)[0])[::-1]:#[:-1]:#unique to avoid 3d bug
-            if constant_gravity:
-                gravity[i] = self.planet.gravity
-            else:
-                gravity[i] = self.c.G * self.planet.mass / ( z[i] )**2  
-
-            scale_h = self.c.k_b * tlevel[i] / (mmw[i] * gravity[i])
-            dz[i] = scale_h*(np.log(plevel[i]/ plevel[i-1]))#plevel[i+1]/ plevel[i]))
-            z[i-1] = z[i] + dz[i]
-            scale_h_all[i]=scale_h
-
-
-        """
-        scale_h_all[-1] = self.c.k_b * tlevel[-1] / (mmw[-1] * gravity[-1])
-        dz[-1] = scale_h_all[-1]*(np.log(plevel[-1]/ plevel[-2]))
-        scale_h_all[0] = self.c.k_b * tlevel[0] / (mmw[0] * gravity[0])
-        dz[0] = scale_h_all[0]*(np.log(plevel[1]/ plevel[0]))
-        if constant_gravity:
-            gravity[-1] = self.planet.gravity
-        else:
-            gravity[-1] = self.c.G * self.planet.mass / ( z[-1] )**2
-        """
-        self.level['z'] = z
-        self.level['dz'] = dz
-        self.level['scale_height'] = scale_h_all
-
-        #for get_column_density calculation below we want gravity at layers
-        self.layer['gravity'] = 0.5*(gravity[0:-1] + gravity[1:])
-        
     def get_column_density(self):
         """
         Calculates the column desntiy based on TP profile: LAYER
@@ -927,19 +808,40 @@ class ATMSETUP():
 
 def convert_to_simple(iso_name):
     """
-    Converts iso name (e.g. 13C-16O2 to CO2)
+    Converts iso name (e.g. 13C-16O2 or 13C_16O2 to CO2)
     Returns same name if not (e.g. CO2 gives CO2)
     """
-    separator = '_'
-    if separator not in iso_name: return iso_name
-    separate = [separate_molecule_name(j) for j in iso_name.split('-')]
-    mol=''
-    for i in separate: 
-        if len(i)>1:
-            mol+=i[1]
-        else: 
-            mol += i[0]
-    return mol
+    parts = isotope_parts(iso_name)
+    if len(parts) == 1: return iso_name
+    return ''.join(re.sub(r'^\d+', '', part) for part in parts)
+
+def isotope_parts(name):
+    """
+    Splits an isotopologue name into its isotope groups, at an underscore or at a dash that is
+    followed by an isotope or element: 12C-16O2 and 12C_16O2 give ['12C', '16O2'], and 12C-O2 gives
+    ['12C', 'O2']. Names without isotope groups (CO2, ions such as H- or H2-, or C-gr) stay whole.
+    """
+    return re.split(r'_|-(?=[0-9A-Z])', name)
+
+def molecular_weight(name):
+    """
+    Molecular weight (amu) of a species name: a formula such as H2O, KCl or HDO, an isotopologue such
+    as 12C-18O2 or 1H2-16O (the main isotope is used for any element without a mass number), or an
+    ion such as H3+ (the charge is ignored). Raises KeyError for an unknown element or isotope.
+    Text that is not a formula is not an error and adds no mass ("index" gives 0); use
+    `is_gas_species` to check that a name is a species.
+    """
+    total = 0.
+    for part in isotope_parts(re.sub(r'(?<=.)[+-]$', '', name)):
+        for mass_number, el, count in re.findall(r'(\d*)([A-Z][a-z]?)(\d*)', part):
+            isotopes = ele[el].isotopes
+            if mass_number:
+                iso_num = int(mass_number)
+            else:
+                #select the main isotope off according to that with the highest relative abundance
+                iso_num = max(isotopes, key=lambda i: isotopes[i].abundance)
+            total += isotopes[iso_num].mass*(int(count) if count else 1)
+    return total
 
 def separate_molecule_name(molecule_name):
     """used for separating molecules
@@ -947,6 +849,23 @@ def separate_molecule_name(molecule_name):
     """
     elements = re.findall(r'[A-Z][a-z]?\d*|\d+', molecule_name)
     return elements
+
+def is_gas_species(name):
+    """True if `name` is a gas-phase species: a formula ("H2O", "TiO", "KCl", "HDO"), an
+    isotopologue ("12C-18O2", "1H2-16O", "12C_16O2"), an ion ("H3+", "H-") or "e-". False for
+    anything else that can end up as a column next to the mixing ratios, e.g. "index", "kz", "mmw"
+    or condensates such as "C-gr". Every element and isotope must exist, so "Xy2" and "99C-16O"
+    are rejected (checked with `molecular_weight`).
+    """
+    if name == 'e-':
+        return True
+    if not isinstance(name, str) or not re.fullmatch(
+            r'\d*[A-Z][a-z]?\d*(?:[-_]?\d*[A-Z][a-z]?\d*)*[+-]?', name):
+        return False
+    try:
+        return molecular_weight(name) > 0
+    except KeyError:
+        return False
 
 def separate_string_number(string):
     """used for separating numbers from molecules

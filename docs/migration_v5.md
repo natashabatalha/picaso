@@ -40,3 +40,78 @@ In v4, `picaso.data.get_data()` asked for any argument you left out, using `inpu
 - an unknown category or target raises a `ValueError` that lists the options, in every mode.
 
 **What to do:** in scripts, pass both names, for example `get_data('stellar_grids', 'phoenix')`, or use `picaso.data.setup(bundle=...)` for everything needed to compute spectra. `picaso-data list` shows every category and target.
+
+## Thermal emission is reported at the top of the atmosphere
+
+In v4, the Toon thermal solver (`get_thermal_1d`, `get_thermal_3d`) returned the upward flux at the midpoint of the top layer instead of at the top of the atmosphere. Light leaving the middle of the top layer has not yet crossed its upper half, so wherever the top layer has some optical depth the emission came out too bright, most toward the limb. In v5 the solver reports the top level (issue #443).
+
+**What changes:** thermal spectra (`thermal`, `fpfs_thermal`, brightness temperatures) get slightly darker only where the top layer is not optically thin, which in practice means the cores of the strongest lines. For a brown dwarf on the full opacity database the bolometric flux changes by about 0.001% and the largest change in any wavelength bin is about 5%; most bins do not change. Converged climate profiles are not affected, because climate uses the level fluxes, which have not changed.
+
+**What to do:** nothing. If you compare against v4 spectra, expect small differences in strong line cores. To limit how much the top layer matters in either version, put the top of your pressure grid where the atmosphere is optically thin.
+
+## `output_xarray` keeps the planet mass and radius, and user stellar files
+
+In v4, `output_xarray` saved only the gravity when it was known, and dropped the planet mass and radius. A model read back with `input_xarray` then had constant gravity instead of GM/r², and could not compute `fpfs_*`. It also could not save a model whose star came from `star(filename=...)`: it raised an error about missing stellar parameters (issue #449).
+
+In v5, `output_xarray` saves the mass and radius whenever both are known, as well as the gravity. A star from a user file is saved in the xarray itself, as the `stellar_flux` variable on a `stellar_wavelength` coordinate, so `input_xarray` can rebuild it without the original file.
+
+**What to do:** nothing. xarray files written by v4 still load in v5.
+
+## Grid chemistry mixing ratios sum to 1
+
+The Visscher equilibrium chemistry grids (`chem_method='visscher'`, `'visscher_1060'`, or a custom `chemistry_table`) list only a subset of the species in the equilibrium calculation, and the condensates are left out. In v4 the interpolated mixing ratios were used as they were, so they summed to less than 1: by about 0.02% at solar metallicity and by up to about 2.5% at 100× solar. In v5 they are renormalized to sum to 1 in every level (issue #339). The ratio between any two species does not change. `chem_method='on-the-fly'` was already normalized.
+
+**What changes:** every species is scaled up by the same small factor in each level, most at high metallicity. This shifts spectra and climate profiles slightly at high metallicity, and barely at all near solar.
+
+Only gas-phase species from a chemistry table now reach `inputs['atmosphere']['profile']`. In v4, every column of the table was interpolated and copied into the profile, so the profile also had an `index` column (the row number stored in the preweighted tables) and the graphite condensate (`C-gr`, or `graphite` in the 1060 grid), both treated as gases. They are now left out. A custom `chemistry_table` with other columns that are not mixing ratios (for example `kz` or `mmw`) gets a warning naming them, and they no longer overwrite the profile's own columns.
+
+**What to do:** nothing. To reproduce v4 results exactly, multiply the mixing-ratio columns of `inputs['atmosphere']['profile']` by their v4 sums after calling `atmosphere()`.
+
+## Isotopologue names with dashes are recognized
+
+PICASO names isotopologues by giving the mass number before each element, with a dash between the isotope groups: `12C-16O2`, `13C-18O2`, `1H2-16O`, or `12C-O2` to specify only one isotope. In v4 only the underscore form (`12C_16O2`) was actually parsed. A dash-named column in an atmosphere dataframe was dropped with an "Ignoring … not recognized molecule" warning, and `convert_to_simple('C_16O2')` returned `16` instead of `CO2`.
+
+In v5 both forms work and give the same molecular weight, and `convert_to_simple` returns the parent molecule for both (`CO2`).
+
+**What to do:** nothing. If you had dash-named isotopologue columns that were being ignored, they are now included in the atmosphere, so check that you meant to include them.
+
+## The old `.npy` correlated-k tables are no longer read
+
+v4 could read the per-molecule correlated-k tables used by `opannection(method='resortrebin')` in either the old `.npy` format (`{molecule}_1460.npy`) or HDF5 (`{molecule}_1460.hdf5`), and warned that `.npy` support would end in v5. In v5 only HDF5 is read. If a molecule has only a `.npy` table, `opannection` raises a `FileNotFoundError` naming the molecules and saying what to download. HDF5 tables are used as before, even if old `.npy` files are in the same folder.
+
+**What to do:** download the HDF5 tables with `picaso-data get ck_tables by-molecule` (or `picaso.data.get_data('ck_tables', 'by-molecule')`), and point `ck_db` at that folder.
+
+## References use bibtexparser 2
+
+`picaso.references` now needs `bibtexparser>=2.0`, which has a different API from 1.x.
+
+- `References().get_opa(...)` returns a `bibtexparser.Library` instead of a `BibDatabase`. Its entries are `bibtexparser.model.Entry` objects: `entry['ID']` and `entry['title']` still work, and `entry.key` and `entry.fields` are the 2.x way to read them.
+- `References().bib_dict` maps each ID to an `Entry` instead of a dict.
+- Each reference appears once in the returned library and in the `.bib` file that `create_bib` writes. Before, a reference shared by several molecules (e.g. the alkali line-shape papers) was written once per molecule.
+- Months are written as BibTeX macros (`month = oct`) instead of full names (`month = {October}`). BibTeX shows the same thing either way.
+- `get_opa` no longer fails for Li, Na, K, Rb or Cs (a typo in `reference_list.json` joined two IDs into one).
+
+## The `bond_albedo` spectrum output is renamed `flux_weighted_geometric_albedo`
+
+In v4, reflected-light runs of `spectrum()` returned a key called `bond_albedo`. It was not a Bond albedo: it is the geometric albedo at the phase you requested, weighted by the stellar flux (eq. 18 of Batalha et al. 2019). That is the same as assuming a phase integral of $q = 1$. Cahoy et al. (2010) find $q \approx 1.2$–$1.8$ for Jupiter and Neptune analogs, so the old value underestimates the true Bond albedo. In v5 the key is called `flux_weighted_geometric_albedo`, and `spectrum()` no longer returns `bond_albedo`. The value is unchanged.
+
+The true Bond albedo comes from the new `inputs.bond_albedo(opacityclass, n_phase=12)`. It computes reflected light at several phase angles and integrates over phase (Cahoy et al. 2010, Eqs. 4–6). It returns the Bond albedo plus the spherical albedo, phase integral and geometric albedo spectra. It costs `n_phase + 1` reflected-light calculations. See the [Bond albedo tutorial](https://natashabatalha.github.io/picaso/notebooks/A_basics/9_BondAlbedo.html) (Nagpal et al. 2026).
+
+**What to do:** replace `out['bond_albedo']` with `out['flux_weighted_geometric_albedo']` if you want the same number as before. If you used it as a Bond albedo (for example, in an energy budget or for an equilibrium temperature), use `case.bond_albedo(opa)['bond_albedo']` instead.
+
+## Deprecated functions are removed
+
+These functions and classes were marked deprecated (their names end in `_deprecate`) and nothing in PICASO used them. They are removed in v5:
+
+- `picaso.fluxes`: `get_reflected_1d_deprecate`, `get_reflected_1d_gfluxv_deprecate`, `get_thermal_1d_deprecate`, `get_thermal_1d_gfluxi_deprecate`, `set_bb_deprecate`, `blackbody_climate_deprecate`, `spline_deprecate`, `planck_cgs_deprecate`, `planck_rad_deprecate`
+- `picaso.retrieval`: `Parameterize_deprecate`, `atlev_deprecate`, `picaso_format_deprecate`, `allowed_keys_deprecate`, `create_template_deprecate`, `remove_lines_with_markers_deprecate`, `remove_code_blocks_deprecate`, `get_evaluations_deprecate`, `get_chisq_max_deprecate`, `plot_spectra_bands_deprecate`, `plot_pressure_bands_deprecate`, `data_output_deprecate`
+- `picaso.optics.RetrieveCKs`: `load_kcoeff_arrays_deprecate`, `mix_my_opacities_deprecate`, `get_gauss_pts_661_1460_deprecate`, `get_opacities_deq_deprecate`, `run_cia_spline_deprecate`, `run_cia_spline_661_deprecate` (the old Karilid disequilibrium method, replaced by mixing on the fly)
+- `picaso.justdoit.inputs`: `premix_atmosphere_diseq_deprecate`, `premix_atmosphere_photochem_deprecate`
+- `picaso.deq_chem`: `quench_level_deprecate`
+- `picaso.analyze`: `plot_chi_posteriors_deprecate`
+- `picaso.atmsetup.ATMSETUP`: `get_altitude_deprecate`
+- the `picaso.WIP_justplotit` module, which only re-exported `picaso.justplotit`
+
+Functions labelled legacy are kept, including `compute_opacity_legacy`, `t_start_legacy`, `get_legacy_data_1460` and `get_legacy_data_1060`, as is the 1060-grid code (`chem_method='visscher_1060'`).
+
+**What to do:** if you call one of these, switch to its current version: `get_reflected_1d`, `get_thermal_1d`, `premix_atmosphere` / `premix_atmosphere_photochem`, `deq_chem.get_quench_levels`, `get_altitude`, the `picaso.retrieval` and `picaso.analyze` tools, and `picaso.justplotit` instead of `picaso.WIP_justplotit`.

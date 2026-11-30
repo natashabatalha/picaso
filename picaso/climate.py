@@ -7,7 +7,6 @@ import astropy.units as u
 import virga.justdoit as vj
 
 from .fluxes import get_reflected_1d,get_thermal_1d, SIGMA_SB
-#from .fluxes import get_thermal_1d_newclima, get_thermal_1d_gfluxi,get_reflected_1d_gfluxv #deprecated
 from .atmsetup import ATMSETUP, normalize_exclude_mol
 from .optics import compute_opacity
 from .disco import compress_thermal
@@ -3516,7 +3515,7 @@ def find_strat(bundle, nofczns,nstr,
     return profile_flag, pressure, temp, dtdp, nstr ,flux_net_ir_layer, flux_net_v_layer, flux_plus_ir_attop, chem, cld_out,all_profiles,all_opd,all_kzz
 
 
-def update_clouds(bundle, CloudParameters, Atmosphere, kzz,virga_kwargs,
+def update_clouds(bundle, CloudParameters, Atmosphere, kzz,virga_kwargs, nimbus_kwargs,
                    verbose=False,save_profile=True,all_opd=[]):
     """
     Updates cloud parameters and returns the cloud output.
@@ -3561,12 +3560,18 @@ def update_clouds(bundle, CloudParameters, Atmosphere, kzz,virga_kwargs,
 
     opd_prev_cld_step = (we0 * opd_cld_climate[:, :, 0] + we1 * opd_cld_climate[:, :, 1] + we2 * opd_cld_climate[:, :, 2] + we3 * opd_cld_climate[:, :, 3])
 
-    virga_kwargs['mmw'] = np.mean(Atmosphere.mmw_layer)
+    if CloudParameters.model == 'virga':
+        virga_kwargs['mmw'] = np.mean(Atmosphere.mmw_layer)
+    elif CloudParameters.model == 'nimbus':
+        nimbus_kwargs['mmw'] = np.mean(Atmosphere.mmw_layer)
 
     bundle.inputs['atmosphere']['profile']['kz'] = kzz
 
     #if not average_only: 
-    cld_out = bundle.virga(**virga_kwargs)
+    if CloudParameters.model == 'virga':
+        cld_out = bundle.virga(**virga_kwargs)
+    elif CloudParameters.model == 'nimbus':
+        cld_out = bundle.nimbus(**nimbus_kwargs)
 
     opd_now, w0_now, g0_now = cld_out['opd_per_layer'], cld_out['single_scattering'], cld_out['asymmetry']
 
@@ -3696,11 +3701,13 @@ def profile(bundle, nofczns, nstr, temp, pressure,
     if cloudy: 
         virga_kwargs = {key.replace('virga_',''):getattr(CloudParameters,key) for key in CloudParameters._fields if 'virga' in key}
         hole_kwargs = {key.replace('patchy_',''):getattr(CloudParameters,key) for key in CloudParameters._fields if 'patchy' in key}
-        do_holes = hole_kwargs['do_holes'];fhole=hole_kwargs['fhole']
+        nimbus_kwargs = {key.replace('nimbus_',''):getattr(CloudParameters,key) for key in CloudParameters._fields if 'nimbus' in key}
+        do_holes = hole_kwargs.get('do_holes', False);fhole=hole_kwargs.get('fhole', None)
         #cld_species = CloudParameters.virga_condensates #neb commenting out not used 
-    else: 
-        #cld_species=[] ; #neb commenting out not used 
-        do_holes = False; fhole=None
+    else:
+        #cld_species=[] ; #neb commenting out not used
+        #a fixed cloud (added with clouds() before climate()) can still be patchy
+        do_holes = bundle.inputs['clouds'].get('do_holes',False); fhole=bundle.inputs['clouds'].get('fhole',None)
         
 
     min_temp = np.min(temp)
@@ -3759,7 +3766,7 @@ def profile(bundle, nofczns, nstr, temp, pressure,
     OpacityWEd, OpacityNoEd, ScatteringPhase, Disco, Atmosphere , holes =  calculate_atm(bundle, opacityclass)
     #was there hole information returned? 
     #i am conpressing this for readability as these things are usually None, unless the user sets it 
-    OpacityWEd_clear=holes[0]; OpacityNoEd_clear=holes[0]
+    OpacityWEd_clear=holes[0]; OpacityNoEd_clear=holes[1]
 
     ### 2) IF: UPDATE KZZ 
     if do_kzz_calc:
@@ -3770,6 +3777,7 @@ def profile(bundle, nofczns, nstr, temp, pressure,
                #kwargs for get_kzz function
                moist=moist, do_holes=do_holes, fhole=fhole, verbose=verbose)
         bundle.inputs['atmosphere']['kzz']['sc_kzz']=kz #bookeeping current kz 
+        bundle.inputs['atmosphere']['kzz']['latest_kzz']=kz #most recent kz, returned with the converged profile
 
         if save_kzz: all_kzz = np.append(all_kzz,kz)
         #are clouds turned on such that we need the sc kzz for virga? 
@@ -3792,7 +3800,7 @@ def profile(bundle, nofczns, nstr, temp, pressure,
     ### 4) IF: COMPUTE CLOUDS 
     if cloudy :
         cld_out,df_cld, taudif, taudif_tol, all_opd, CloudParameters=update_clouds(bundle, CloudParameters,Atmosphere,
-                                                                          kz_cloud,virga_kwargs,save_profile=save_profile,
+                                                                          kz_cloud,virga_kwargs,nimbus_kwargs,save_profile=save_profile,
                                                                           all_opd=all_opd,verbose=verbose)
         bundle.clouds(df=df_cld,**hole_kwargs)
         
@@ -3865,6 +3873,7 @@ def profile(bundle, nofczns, nstr, temp, pressure,
                 flux_net_ir_layer=flux_net_ir_layer,flux_plus_ir_attop=flux_plus_ir_attop,
                 #kwargs for get_kzz function
                 moist=moist, do_holes=do_holes,fhole=fhole, verbose=verbose)
+            bundle.inputs['atmosphere']['kzz']['latest_kzz']=kz #most recent kz, returned with the converged profile
             if save_kzz: all_kzz = np.append(all_kzz,kz)
             #are clouds turned on such that we need the sc kzz for virga? 
             if sc_kzz_and_clouds: 
@@ -3887,7 +3896,7 @@ def profile(bundle, nofczns, nstr, temp, pressure,
         ### 4) IF: COMPUTE CLOUDS 
         if cloudy:
             cld_out,df_cld, taudif, taudif_tol, all_opd, CloudParameters=update_clouds(bundle, CloudParameters,Atmosphere,
-                                                                          kz_cloud,virga_kwargs,save_profile=save_profile,
+                                                                          kz_cloud,virga_kwargs,nimbus_kwargs,save_profile=save_profile,
                                                                           all_opd=all_opd,verbose=verbose)
             bundle.clouds(df=df_cld,**hole_kwargs)
         else: 
@@ -3900,7 +3909,7 @@ def profile(bundle, nofczns, nstr, temp, pressure,
         refresh_needed = full_kinetis or do_quench_appox or cloudy
         if refresh_needed:
             OpacityWEd, OpacityNoEd, ScatteringPhase, Disco, Atmosphere,hole=calculate_atm(bundle, opacityclass )
-            OpacityWEd_clear=hole[0]; OpacityNoEd_clear=hole[0]
+            OpacityWEd_clear=hole[0]; OpacityNoEd_clear=hole[1]
         
         # 6) PREP RETURNS! 
         # TO DO : add chemistry and also condense last three "all" variables into one tuple
@@ -3939,4 +3948,3 @@ def profile(bundle, nofczns, nstr, temp, pressure,
 
     reporter.profile_end(False, max_outer_iterations)
     return RETURNS
-
