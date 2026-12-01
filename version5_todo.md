@@ -17,6 +17,7 @@ Release v5.0 from `gridtree`
 11. Adds Static Clouds to climate runs
 12. Adds direct energy_budget function and flux_analyzer function and tutorials that enable users to analyze radiative forcing (e.g., leaving a molecular opacity source from climate and checking heating/cooling). Checkout tutorials D_Climate/11_StaticClouds, D_Climate/10_Exoplanet_ExcludeMol.py and I_usefultools/Level_Fluxes.py
 13. One top level `sonora` function that reads all sonora files. tutorial that shows how to reproduce four major sonora runs (adds diamondback, elf owl, and flameskimmer)
+14. auto citation tracking for functions via @cite decorator. References.py tutorial updated
 
 ### Minor but useful changes 
 
@@ -98,6 +99,75 @@ bibtexparser 2.x is a rewrite with a different API (`bibtexparser.load` / `BibTe
 - [x] Pin `bibtexparser>=2.0` in `pyproject.toml`
 - [x] Unit test: parsing `reference/` bib data and writing citations gives the same entries as the 1.x version (`tests/test_references.py`)
 
+### Medium: code-wide citation tracking with `@cite`
+
+Right now `@cite` is used only in `parameterizations.py`, and only `driver.references()` and the app read it. `References` (and `docs/notebooks/References.py`) only knows about opacities and the hard-coded `methods`/`current` keys in `reference/references/reference_list.json`. The goal is one place to record citations (`@cite` DOIs on the function that implements the method) and one call that returns every reference a run needs (methods + opacities), as LaTeX and a `.bib` file. This should work for both the Python API and driver TOMLs.
+
+Design rule: keep it zero overhead. `@cite` only adds metadata. Which references apply to a run is worked out from the config or the bundle state, the same way `driver.references()` already does it. Nothing is tracked at runtime, because wrapping the numba kernels in `fluxes.py` would add a cost to every call. (Checked: `@cite` placed above `@jit` works, and the numba dispatcher accepts the `.dois` attribute.)
+
+**Step 0: fix the existing app export bug**
+- [x] `format_references` printed function names as DOIs (`https://doi.org/pt_guillot`); now lists `func: DOIs` per section (`tests/test_references.py`)
+
+**Step 1: make the registry safe to use across the codebase**
+- [x] `CITATIONS` keyed by `module.qualname`; `get_citations('pt_guillot')` still works through a short-name index and raises if a short name is ambiguous
+- [x] `import bibtexparser` moved inside `References` / `create_bib`
+- [x] Convention: `@cite` always goes outermost (above `@jit`, `@staticmethod`, `@register_sampler`). Tested on numba dispatchers and staticmethods
+
+**Step 2: decorate functions**
+- [x] Proposed list written to `reference_list.json["specific_functions"]` (`{qualified name: {paper: DOI}}`, every DOI resolved and title-checked on doi.org / Crossref) and vetted
+- [x] Vetted list applied as `@cite` to 38 functions in `analyze`, `climate`, `deq_chem`, `disco`, `driver`, `fluxes`, `fluxes_noalloc`, `justdoit`, `justplotit`, `optics`, `sonora` (`cloud_flex_fsed` already had it)
+- [x] Tests keep code and list in sync: every `specific_functions` entry has exactly those DOIs in `@cite`, and every `@cite` outside `parameterizations.py` has an entry in the list (`tests/test_references.py`)
+- Workflow for new citations: add `@cite(...)` **and** a `specific_functions` line in the same PR; the test fails if only one is done. `specific_functions` is retired once Step 3 gives every DOI a bib entry (the bib then supplies the paper names)
+- [x] Second round after vetting: `justplotit.Analyzer.thermal_contribution` (Lothringer 2018), `driver.retrieve` (Mukherjee et al. 2021, was `current["retrievals"]`), `analyze.GridFitter` (JWST-TEC ERS 2023, was `current["grid search"]`); published DOIs for Nimbus (`10.3847/1538-4357/ae5101`) and the Wogan et al. 2025 CO2 fix (`10.3847/2515-5172/add407`)
+- [x] All `pt_`/`chem_`/`cloud_` parameterizations added to `specific_functions` (56 entries), so the list is complete and the test has no exemptions
+- [x] Every paper in `current` is now carried by an `@cite` (`test_current_references_are_covered_by_cite`), so `current` can be retired once Step 5 builds method citations from the registry
+- [x] Bib fixes: `Mukherjee2024`, `mukherjee22`, `JWSTERS_FirstLook` updated from arXiv to the published versions; new `Batalha2026virga` entry; `current["virga clouds"]` now points to it
+- [x] Nimbus tutorial: arXiv link replaced with the DOI, "How to cite" note added
+- [ ] Not yet cited, decide: `slab_decay`, `get_particle_dist`, `chem_xarray_grid`, `pt_xarray_grid`, `rayleigh.py` (Hohm 1993). `methods` (Toon 1989 + the original-code papers) stays as the "always cite" list; it is not tied to functions
+
+**Step 3: link DOIs to bib entries**
+- [x] Every DOI used in `@cite` has an entry in `references.bib`: 26 entries added (built from Crossref metadata in the file's ADS layout: journal macros, `eid`/`pages`, arXiv `eprint` where known; all-caps titles and Crossref name errors fixed by hand). No `adsurl`/`keywords`, since there was no ADS API token to export them
+- [x] Duplicate keys removed (`Bittner2018Lis`, `GharibNezhad2021`, `Ryabchikova2015`, each an identical second copy)
+- [x] `References.doi_index`, `bib_key(doi)` and `get_dois(dois)` → (`Library`, missing DOIs). All bib data stays in `reference/references/references.bib`; DOIs missing from older refdata come back in `missing` instead of raising, so callers can print them as https://doi.org/ links
+- [x] Tests: every `@cite` DOI resolves to a bib entry, bib DOIs and keys are unique (`tests/test_references.py`)
+- [ ] Not checked: compiling the new entries with BibTeX + AASTeX (no LaTeX on the machine used). `\psj` and `\nat` need AASTeX 6.3+
+- [ ] PICASO v5 paper: once it has a DOI, add `@cite` to `driver.retrieve` (and other v5 features), its bib entry, and remove `retrievals` from `PENDING_CURRENT` in `tests/test_references.py`. `driver.retrieve` no longer cites Mukherjee et al. 2021
+- New reference data (`references.bib`, `reference_list.json`) ships with the v5 refdata release (Phase E)
+
+**Step 4: "which references apply to my run"**
+
+Agreed design: `@cite` holds the DOIs (and now a `feature` label); a run only records *which functions it used*, by name, in `case.inputs['references']`; DOIs are looked up when references are requested. Method and opacity references are kept separate.
+
+- [x] `@cite(..., feature='Category (variant)')` on all 54 cited functions (labels vetted); `references.get_feature`
+- [x] Run record, always on, one dict write each, nothing in numba kernels or loops: `justdoit.picaso` writes one `spectrum|dimension|calculation|rt_method|raman|opacity_method` entry (turned into `get_reflected_1d` / `_SH` / `_3d`, `get_thermal_*`, `get_transit_*`, `compute_raman` for raman=0, on-the-fly mixing by `references.run_functions`); cited `inputs` and `Parameterize` setup methods write their own name; `climate` also records quenching (`diseq_chem=True`) and on-the-fly mixing; `sonora()` records Diamondback
+- [x] `output_xarray(..., get_method_references=False, get_opa_references=False)` saves the rows as JSON in `ds.attrs`, so saved files carry their references; return type unchanged
+- [x] `jdi.display_references(ds or case, show='all'|'methods'|'opacities')` → `ReferenceTable`: HTML table in notebooks (grouped by feature, DOI links), text elsewhere, `.table` (DataFrame), `.dois`, `.to_bib(filename)` (returns DOIs missing from older refdata)
+- [x] `driver.display_references(driver_file|driver_dict)`: same table for a TOML config; `driver.references` unchanged (the app uses its dict)
+- [x] Paper names from the bib (`references.paper_label`: "Toon et al. 1989"); DOI URLs in the bib normalised (`HUANG2014reliable`, `Wilzewski16`)
+- [x] `References.opacity_ids` split out of `get_opa` (shared by `get_opa` and the opacity table)
+- [x] Tests (`tests/test_references.py`, `tests/test_fixed_clouds.py`): every `@cite` has a feature, every cited setup method records itself, spectrum records map to cited functions, dedupe/order, output_xarray → netCDF → display round trip, `.to_bib`, climate run records itself
+- [x] Tutorials: `References.py` (rewritten), `A_basics/1_GetStarted.py` (closing "What should I cite?"), `I_usefultools/ModelStorage.py` (saved with the file, new row after reuse), `D_climate/1_BrownDwarf_PreW.py` and `2_Exoplanet_PreW.py`, `J_driver&retrievals/1_Driver_Tutorial.py`
+- [ ] (after v5.0) The record means "was called", not "still in effect". `virga()` then `clouds()` or `clouds_reset()` still lists Virga, because `clouds()` is not cited and records nothing. Possible fix: record by slot (e.g. `references['clouds'] = 'picaso.justdoit.inputs.virga'`), so `clouds()` / `clouds_reset()` overwrite or clear the cloud slot and `atmosphere()` / `guillot_pt()` / `chemeq_*` overwrite the P–T and chemistry slots. Decided to leave resets and reruns for v5.0
+- Retrieval samplers stay out of `driver.references` for now (decided). The template config always has a `retrieval` section, so this needs a way to tell retrieval runs from spectrum runs
+- [x] `optics.raman_pollack` (default Raman option 1) cites Pollack et al. 1986 (`feature='Raman scattering (Pollack approximation)'`); option 1 maps to it, option 0 to `compute_raman`
+- [ ] Stellar grid (PHOENIX / CK04), Sonora grids other than Diamondback and the opacity db are chosen by data, not by function: not in the tables yet
+- [x] `opacity_ids` / `get_opa`: H + e- now adds `H-ff` → Bell & Berrington 1987 (the source of `get_hminusff`); before, it overwrote `H-bf`, so John 1988 (H- bound-free) was dropped. The bibtexparser-1 snapshot's "many" case updated, with a note in its `_about`
+
+**Step 5: `References` API**
+- [ ] `References.get_methods(dois_or_funcs)` → LaTeX + `Library`
+- [ ] `References.get_all(full_output=None, bundle=None, driver_file=None)` → combined methods + opacities: one `.bib`, the LaTeX opacity table, and a short "PICASO v5 (refs) using …" paragraph
+- [ ] Replace the hard-coded `methods`/`current` keys in `reference_list.json` with `@cite` on the core functions. Keep reading them for one release, with a deprecation note in `migration_v5.md`.
+
+**Step 6: update `docs/notebooks/References.py`**
+- [ ] Sections: (1) what `@cite` is, with `all_citations()` shown as a table; (2) references for a Python run (`inputs.references()` / `get_all(full_output=...)`); (3) references for a driver TOML (`driver.references`); (4) writing one combined `.bib` + LaTeX; (5) how to cite a new function as a contributor. Keep the existing opacity examples.
+- [ ] Make sure it runs in the notebook tests
+
+**Step 7: tests, docs, app**
+- [ ] Tests: registry keys are unique, the short-name lookup works, DOI → bib resolution works, `driver.references` on the example TOMLs, `inputs.references` for reflected/thermal/transmission/climate bundles, `format_references`
+- [ ] `docs/contribution.rst`: "add `@cite` to any new method"
+- [ ] Optional: a Sphinx autodoc hook that renders `.dois` as a "References" section in the API docs
+- [ ] App: the spectrum `references.txt` uses `get_all` (with a `.bib` download). Add the same to the climate and retrieval pages.
+
 ---
 
 ## 2. Sonora grids + Sonora viewer in picaso-app (#151, #175, #224)
@@ -152,6 +222,7 @@ New page in the **Explore** group of `picaso/driver_ui/navigation.py`, next to "
 - [ ] Section 1 fixes on `gridtree`, each with a unit test
 - [ ] Sonora grids + viewer (section 2)
 - [ ] Fixed clouds in climate, bibtexparser 2.1 port, merge Nimbus (#406)
+- [ ] Code-wide `@cite` tracking + `References.py` notebook update (section 1)
 - [ ] Run the full integration suite locally (`needs_full_data` tests), the notebook tests and `test_readme_quickstart.py`
 - [ ] Clean-install check in a new Python 3.12 environment: `pip install "picaso[app]"` → `picaso-data setup --bundle default-planet` → `picaso-app`
 

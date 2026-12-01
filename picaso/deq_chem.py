@@ -1,7 +1,9 @@
 from numba import jit
 import numpy as np
 from scipy.interpolate import interp1d
+from .references import cite
 
+@cite('10.1088/0004-637X/797/1/41', feature='Disequilibrium chemistry (quenching)')
 def get_quench_levels(Atmosphere, kz, grav, mh_linear, PH3=True, H2O=None, H2=None):
     """
     Quench Level Calculation from T. Karilidi (Quench_Level routine)
@@ -150,6 +152,7 @@ def OH_conc(temp,press,x_h2o,x_h2):
     return x_oh*n
 
 #@jit(nopython=True, cache=True)
+@cite('10.1051/0004-6361/201629322', '10.1088/0004-637X/813/1/47', feature='Opacity mixing (correlated-k, on the fly)')
 @jit(nopython=True, cache=True)
 def mix_all_gases(kappa1,kappa2,kappa3,kappa4,kappa5,mix1,mix2,mix3,mix4,mix5,gauss_pts, gauss_wts,indices):
     """
@@ -211,6 +214,7 @@ def mix_all_gases(kappa1,kappa2,kappa3,kappa4,kappa5,mix1,mix2,mix3,mix4,mix5,ga
     # k coefficients were raised to exponentials in do_mixing_mono routine so taking a log to take them back
     return np.log(kappa_mixed) # this array will be interpolated now
 
+@cite('10.1051/0004-6361/201629322', '10.1088/0004-637X/813/1/47', feature='Opacity mixing (correlated-k, on the fly)')
 @jit(nopython=True, cache=True)
 def mix_all_gases_gasesfly(kappas,mixes,gauss_pts, gauss_wts,indices):
     """
@@ -415,6 +419,7 @@ def do_mixing_mono(kappa1_mono,kappa2_mono,kappa3_mono,kappa4_mono,kappa5_mono,
     
     return kmix_bin
 
+@cite('10.1051/0004-6361/201629322', '10.1088/0004-637X/813/1/47', feature='Opacity mixing (correlated-k, on the fly)')
 @jit(nopython=True, cache=True)
 def mix_2_gases(k1,k2,mix1,mix2,gauss_pts,gauss_wts):
     """

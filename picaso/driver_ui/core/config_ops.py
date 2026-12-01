@@ -180,13 +180,14 @@ def clean_dictionary(data, suffix="_options"):
 
 
 def format_references(references):
-    """Formats driver.references() output (one DOI list per section) as a plain-text file."""
+    """Formats driver.references() output ({section: {func_name: [doi, ...]}}) as a plain-text file."""
     section_titles = {"temperature": "Temperature Profile", "chemistry": "Chemistry", "clouds": "Clouds"}
     lines = ["PICASO References", "=================="]
-    for section, dois in references.items():
-        if dois:
+    for section, funcs in references.items():
+        if funcs:
             lines += ["", section_titles.get(section, section.capitalize())]
-            lines += [f"  https://doi.org/{doi}" for doi in dois]
+            for func, dois in funcs.items():
+                lines += [f"  {func}: " + ", ".join(f"https://doi.org/{doi}" for doi in dois)]
     if len(lines) == 2:
         lines += ["", "No citations found for the selected parameterizations."]
     return "\n".join(lines)

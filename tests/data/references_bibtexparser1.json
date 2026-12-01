@@ -1,5 +1,5 @@
 {
- "_about": "Output of picaso.references.References.get_opa under bibtexparser 1.4.4 (picaso 4.x code, with the Allard2016/Allard2019 typo in reference_list.json fixed), recorded to check the bibtexparser 2.x port. Entries are de-duplicated, in first-cited order.",
+ "_about": "Output of picaso.references.References.get_opa under bibtexparser 1.4.4 (picaso 4.x code, with the Allard2016/Allard2019 typo in reference_list.json fixed), recorded to check the bibtexparser 2.x port. Entries are de-duplicated, in first-cited order. The \"many\" case was then corrected for the H-ff label fix: 1.x put the H- free-free reference (Bell1987Hff) under the H-bf label, which dropped the H- bound-free reference (John1988H).",
  "cases": {
   "h2o_co2": {
    "molecules": [
@@ -32,7 +32,7 @@
      "keywords": "Carbon dioxide (CO), Isotopologues, IR line list, Line shape, Refined potential energy surface, Partition sum",
      "author": "Xinchuan {Huang} and Robert R. Gamache and Richard S. Freedman and David W. Schwenke and Timothy J. Lee",
      "url": "http://www.sciencedirect.com/science/article/pii/S0022407314002246",
-     "doi": "https://doi.org/10.1016/j.jqsrt.2014.05.015",
+     "doi": "10.1016/j.jqsrt.2014.05.015",
      "issn": "0022-4073",
      "year": "2014",
      "pages": "134 - 144",
@@ -61,7 +61,7 @@
     "LiF",
     "Fe"
    ],
-   "tex": "\n        \\begin{table*}\n        \\centering\n        \\begin{tabular}{c|c}\n        H2O &  \\citet{Polyansky2018H2O} \\\\ \n        CO2 &  \\citet{HUANG2014reliable} \\\\ \n        CH4 &  \\citet{yurchenko13vibrational,yurchenko_2014,Hargreaves2020ch4} \\\\ \n        H2 &  \\citet{HITRAN2016} \\\\ \n        N2 &  \\citet{hitran2012} \\\\ \n        Na &  \\citet{Ryabchikova2015,Allard2007AA,Allard2007EPJD,Allard2016,Allard2019} \\\\ \n        K &  \\citet{Ryabchikova2015,Allard2007AA,Allard2007EPJD,Allard2016,Allard2019} \\\\ \n        TiO &  \\citet{McKemmish2019TiO,GharibNezhad2021} \\\\ \n        LiF &  \\citet{Bittner2018Lis} \\\\ \n        Fe &  \\citet{Ryabchikova2015,oBrian1991Fe,Fuhr1988Fe,Bard1991Fe,Bard1994Fe} \\\\ \n        H2--H2 &  \\citet{Saumon12,Lenzuni1991h2h2} \\\\ \n        H2--He &  \\citet{Saumon12} \\\\ \n        H2--N2 &  \\citet{Saumon12} \\\\ \n        H2--H &  \\citet{Saumon12} \\\\ \n        H2--CH4 &  \\citet{Saumon12} \\\\ \n        H-bf &  \\citet{Bell1987Hff} \\\\ \n        H2- &  \\citet{bell1980free} \\\\ \n        \n            \\end{tabular}\n            \\caption{Line lists used to make PICASO Opacities}\n            \\label{tab:opas}\n        \\end{table*}\n        ",
+   "tex": "\n        \\begin{table*}\n        \\centering\n        \\begin{tabular}{c|c}\n        H2O &  \\citet{Polyansky2018H2O} \\\\ \n        CO2 &  \\citet{HUANG2014reliable} \\\\ \n        CH4 &  \\citet{yurchenko13vibrational,yurchenko_2014,Hargreaves2020ch4} \\\\ \n        H2 &  \\citet{HITRAN2016} \\\\ \n        N2 &  \\citet{hitran2012} \\\\ \n        Na &  \\citet{Ryabchikova2015,Allard2007AA,Allard2007EPJD,Allard2016,Allard2019} \\\\ \n        K &  \\citet{Ryabchikova2015,Allard2007AA,Allard2007EPJD,Allard2016,Allard2019} \\\\ \n        TiO &  \\citet{McKemmish2019TiO,GharibNezhad2021} \\\\ \n        LiF &  \\citet{Bittner2018Lis} \\\\ \n        Fe &  \\citet{Ryabchikova2015,oBrian1991Fe,Fuhr1988Fe,Bard1991Fe,Bard1994Fe} \\\\ \n        H2--H2 &  \\citet{Saumon12,Lenzuni1991h2h2} \\\\ \n        H2--He &  \\citet{Saumon12} \\\\ \n        H2--N2 &  \\citet{Saumon12} \\\\ \n        H2--H &  \\citet{Saumon12} \\\\ \n        H2--CH4 &  \\citet{Saumon12} \\\\ \n        H-bf &  \\citet{John1988H} \\\\ \n        H-ff &  \\citet{Bell1987Hff} \\\\ \n        H2- &  \\citet{bell1980free} \\\\ \n        \n            \\end{tabular}\n            \\caption{Line lists used to make PICASO Opacities}\n            \\label{tab:opas}\n        \\end{table*}\n        ",
    "entries": [
     {
      "adsnote": "Provided by the SAO/NASA Astrophysics Data System",
@@ -87,7 +87,7 @@
      "keywords": "Carbon dioxide (CO), Isotopologues, IR line list, Line shape, Refined potential energy surface, Partition sum",
      "author": "Xinchuan {Huang} and Robert R. Gamache and Richard S. Freedman and David W. Schwenke and Timothy J. Lee",
      "url": "http://www.sciencedirect.com/science/article/pii/S0022407314002246",
-     "doi": "https://doi.org/10.1016/j.jqsrt.2014.05.015",
+     "doi": "10.1016/j.jqsrt.2014.05.015",
      "issn": "0022-4073",
      "year": "2014",
      "pages": "134 - 144",
@@ -405,6 +405,21 @@
      "author": "{Lenzuni}, Paolo and {Chernoff}, David F. and {Salpeter}, Edwin E.",
      "ENTRYTYPE": "article",
      "ID": "Lenzuni1991h2h2"
+    },
+    {
+     "author": "{John}, T.~L.",
+     "title": "{Continuous absorption by the negative hydrogen ion reconsidered}",
+     "journal": "\\aap",
+     "keywords": "Absorption Spectra, Astronomical Spectroscopy, Hydrogen Ions, Negative Ions, Photodetachment, Absorptivity, Electron Transitions, Wave Functions, Astrophysics",
+     "year": "1988",
+     "month": "mar",
+     "volume": "193",
+     "number": "1-2",
+     "pages": "189-192",
+     "adsurl": "https://ui.adsabs.harvard.edu/abs/1988A&A...193..189J",
+     "adsnote": "Provided by the SAO/NASA Astrophysics Data System",
+     "ENTRYTYPE": "article",
+     "ID": "John1988H"
     },
     {
      "abstract": "The free-free absorption coefficient of the negative ion of hydrogen is calculated within the framework of the R-matrix method. The 1s, 2s and 2p states of hydrogen together with three pseudostates have been employed in the eigenfunction expansion. The results have been found to be in good agreement with other calculations and are believed to be currently the most accurate available.",

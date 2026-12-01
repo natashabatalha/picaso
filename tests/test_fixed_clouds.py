@@ -264,3 +264,13 @@ def test_energy_budget_of_any_profile_and_computed_tint(runs):
     shifted = case.energy_budget(run['opacity'])
     np.testing.assert_array_equal(shifted['temperature'], hotter['temperature'].values)
     assert np.median(shifted['tint_computed'][radiative]) > 1.1*TEFF
+
+
+@pytest.mark.integration
+@needs_table
+def test_climate_run_records_its_references(runs):
+    """inputs.climate records itself, so display_references lists the climate papers (references.py)."""
+    case = runs['clear']['case']
+    assert 'picaso.justdoit.inputs.climate' in case.inputs['references']
+    rows = jdi.display_references(case).rows
+    assert ('Climate', 'Mukherjee et al. 2023') in {(r['feature'], r['paper']) for r in rows}

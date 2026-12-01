@@ -4,6 +4,7 @@ from numpy import polynomial
 import numpy as np
 import json 
 import os 
+from .references import cite
 
 @jit(nopython=True, cache=True)
 def compute_disco(ng, nt, gangle, tangle, phase_angle):
@@ -154,6 +155,7 @@ def compute_transit_disco(theta, phi, inclination):
     return latitude, longitude
 
     
+@cite('10.1088/0004-637X/724/1/189', feature='Bond albedo')
 def get_phase_quadrature(n_phase=12):
     """
     Gauss-Legendre quadrature nodes and weights for integrating over planetary phase

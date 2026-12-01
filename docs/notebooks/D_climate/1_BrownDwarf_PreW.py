@@ -256,11 +256,20 @@ out = cl_run.climate(opacity_ck, save_all_profiles=True, with_spec=True)
 # ## `xarray` model storage
 #
 
+# %% [markdown]
+# `get_method_references=True` and `get_opa_references=True` also save the papers to cite for this model in the xarray (see the [References tutorial](https://natashabatalha.github.io/picaso/notebooks/References.html)).
+
 # %%
-preserve_clima = jdi.output_xarray(out, cl_run)
+preserve_clima = jdi.output_xarray(out, cl_run, get_method_references=True, get_opa_references=True)
 
 # %%
 preserve_clima
+
+# %% [markdown]
+# ### What should I cite for this climate model?
+
+# %%
+jdi.display_references(preserve_clima)
 
 # %% [markdown]
 # ## Benchmark with Sonora Bobcat

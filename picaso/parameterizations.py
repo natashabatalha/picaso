@@ -100,12 +100,13 @@ class Parameterize(GridFitter):
         
         return dist 
 
-    @cite('10.3847/1538-3881/ae29e5')
+    @cite('10.3847/1538-3881/ae29e5', feature='Clouds (Virga)')
     def cloud_virga(self,**virga_kwargs):
         """
         A function that runs picaso virga from justdoit.inputs class. modifies the toml inputs to run 
         virga direct 
         """
+        if getattr(self, 'picaso', None) is not None: self.picaso.inputs.setdefault('references', {})['picaso.parameterizations.Parameterize.cloud_virga'] = True
         virga_kwargs['directory']=self.mieff_dir
         self.picaso.inputs['atmosphere']['profile']['kz']=virga_kwargs['kzz']
         virga_kwargs.pop('kzz')
@@ -113,7 +114,7 @@ class Parameterize(GridFitter):
         df_cld = self.picaso.inputs['clouds']['profile']
         return df_cld.astype(float) 
 
-    @cite('10.3847/1538-3881/ae29e5')
+    @cite('10.3847/1538-3881/ae29e5', feature='Clouds (Virga, flexible fsed)')
     def cloud_flex_fsed(self, condensate, base_pressure, ndz, fsed, distribution,
                   lognorm_kwargs = {'sigma':np.nan, 'lograd':np.nan}, 
                   hansen_kwargs={'b':np.nan,'lograd':np.nan}): 
@@ -149,6 +150,7 @@ class Parameterize(GridFitter):
         pandas.DataFrame 
             PICASO formatted cld input dataframe 
         """
+        if getattr(self, 'picaso', None) is not None: self.picaso.inputs.setdefault('references', {})['picaso.parameterizations.Parameterize.cloud_flex_fsed'] = True
         scale_h = 10 #just arbitrary as this gets fit for via fsed and ndz 
         z = np.linspace(100,0,self.nlayer)
         
@@ -168,7 +170,7 @@ class Parameterize(GridFitter):
 
         return df_cld.astype(float) 
     flex_cloud =  cloud_flex_fsed  
-    @cite('10.1093/mnras/stab1361')
+    @cite('10.1093/mnras/stab1361', feature='Clouds (Brewster, Mie)')
     def cloud_brewster_mie(self, condensate, distribution, decay_type,
                   lognorm_kwargs = {'sigma':np.nan, 'lograd':np.nan}, 
                   hansen_kwargs={'b':np.nan,'lograd':np.nan},
@@ -206,6 +208,7 @@ class Parameterize(GridFitter):
         pandas.DataFrame 
             PICASO formatted cld input dataframe 
         """
+        if getattr(self, 'picaso', None) is not None: self.picaso.inputs.setdefault('references', {})['picaso.parameterizations.Parameterize.cloud_brewster_mie'] = True
 
         lognorm_kwargs = lognorm_kwargs.copy()
         hansen_kwargs = hansen_kwargs.copy()
@@ -253,7 +256,7 @@ class Parameterize(GridFitter):
         df = picaso_format(opd, w0, g0, wavenumber_grid, self.pressure_layer, opd_profile=opd_profile)
         return df.astype(float)
     
-    @cite('10.1093/mnras/stab1361')
+    @cite('10.1093/mnras/stab1361', feature='Clouds (Brewster, grey)')
     def cloud_brewster_grey(self, decay_type, alpha, ssa, reference_wave=1,
                   slab_kwargs={'ptop':np.nan,'dp':np.nan, 'reference_tau':np.nan},
                   deck_kwargs={'ptop':np.nan,'dp':np.nan}): 
@@ -274,6 +277,7 @@ class Parameterize(GridFitter):
         pandas.DataFrame 
             PICASO formatted cld input dataframe 
         """
+        if getattr(self, 'picaso', None) is not None: self.picaso.inputs.setdefault('references', {})['picaso.parameterizations.Parameterize.cloud_brewster_grey'] = True
         
         wavenumber_grid =get_cld_input_grid()
         wavelength= 1e4/wavenumber_grid
@@ -300,8 +304,9 @@ class Parameterize(GridFitter):
 
         return df.astype(float)
 
-    @cite('10.3847/1538-4357/ab1b51')
+    @cite('10.3847/1538-4357/ab1b51', feature='Clouds (grey slab)')
     def cloud_hard_grey(self,g0, w0, opd,p, dp):
+        if getattr(self, 'picaso', None) is not None: self.picaso.inputs.setdefault('references', {})['picaso.parameterizations.Parameterize.cloud_hard_grey'] = True
         if isinstance(g0,int):g0=[g0]
         if isinstance(w0,int):w0=[w0]
         if isinstance(opd,int):opd=[opd]
@@ -391,7 +396,7 @@ class Parameterize(GridFitter):
 
         return opd_by_layer
 
-    @cite('10.3847/1538-4357/acbb07')
+    @cite('10.3847/1538-4357/acbb07', feature='Chemistry (free)')
     def chem_free(self, **species):
         ''''
         Abundance profile for free chemistry.
@@ -411,6 +416,7 @@ class Parameterize(GridFitter):
         ------
         Data frame with chemical abundances per level
         '''
+        if getattr(self, 'picaso', None) is not None: self.picaso.inputs.setdefault('references', {})['picaso.parameterizations.Parameterize.chem_free'] = True
         #free = chem_config['free']
         pressure_grid = self.pressure_level
         temp_grid = self.temperature_level
@@ -518,13 +524,15 @@ class Parameterize(GridFitter):
 
         return vmr
 
-    @cite('10.3847/1538-4357/ac141d')
+    @cite('10.3847/1538-4357/ac141d', feature='Chemical equilibrium (Visscher tables)')
     def chem_visscher(self,cto_absolute, log_mh):
+        if getattr(self, 'picaso', None) is not None: self.picaso.inputs.setdefault('references', {})['picaso.parameterizations.Parameterize.chem_visscher'] = True
         self.picaso.chemeq_visscher_2121(cto_absolute, log_mh)
         return self.picaso.inputs['atmosphere']['profile']
 
-    @cite('10.3847/PSJ/ae0e1c')
+    @cite('10.3847/PSJ/ae0e1c', feature='Chemical equilibrium (Photochem, on the fly)')
     def chem_chemeq_on_the_fly(self,cto_absolute, log_mh):
+        if getattr(self, 'picaso', None) is not None: self.picaso.inputs.setdefault('references', {})['picaso.parameterizations.Parameterize.chem_chemeq_on_the_fly'] = True
         self.picaso.chemeq_on_the_fly(cto_absolute, log_mh)
         return self.picaso.inputs['atmosphere']['profile']
     
@@ -585,7 +593,7 @@ class Parameterize(GridFitter):
         pressure = self.pressure[grid_name][0]
         return pd.DataFrame(dict(pressure=pressure, temperature=temp))
 
-    @cite('10.1088/0004-637X/707/1/24')
+    @cite('10.1088/0004-637X/707/1/24', feature='P–T profile (Madhusudhan & Seager)')
     def pt_madhu_seager_09_noinversion(self, alpha_1, alpha_2, P_1, P_3, T_3, beta=0.5):
         """"
         Implements the temperature structure parameterization from Madhusudhan & Seager (2009)
@@ -597,6 +605,7 @@ class Parameterize(GridFitter):
         -------
         Temperature per layer
         """
+        if getattr(self, 'picaso', None) is not None: self.picaso.inputs.setdefault('references', {})['picaso.parameterizations.Parameterize.pt_madhu_seager_09_noinversion'] = True
 
         pressure = self.pressure_level
         P0 = pressure[0]
@@ -625,7 +634,7 @@ class Parameterize(GridFitter):
 
         return pd.DataFrame(dict(pressure=pressure, temperature=temp_by_level))
     
-    @cite('10.1088/0004-637X/707/1/24')
+    @cite('10.1088/0004-637X/707/1/24', feature='P–T profile (Madhusudhan & Seager)')
     def pt_madhu_seager_09_inversion(self, alpha_1, alpha_2, P_1, P_2, P_3, T_3, beta=0.5):
         """"
         Implements the temperature structure parameterization from Madhusudhan & Seager (2009)
@@ -638,6 +647,7 @@ class Parameterize(GridFitter):
         -------
         Temperature per layer
         """
+        if getattr(self, 'picaso', None) is not None: self.picaso.inputs.setdefault('references', {})['picaso.parameterizations.Parameterize.pt_madhu_seager_09_inversion'] = True
 
         pressure = self.pressure_level
         nlevel = len(pressure)
@@ -665,7 +675,7 @@ class Parameterize(GridFitter):
 
         return pd.DataFrame(dict(pressure=pressure, temperature=temp_by_level))
     
-    @cite('10.1088/0004-637X/807/2/183')
+    @cite('10.1088/0004-637X/807/2/183', feature='P–T profile (knots)')
     def pt_knots(self,  P_knots, T_knots, interpolation='brewster',scipy_interpolate_kwargs={}):
         """"
         Knot-based temperature profile. Implements different types of interpolation.
@@ -677,6 +687,7 @@ class Parameterize(GridFitter):
         -------
         Temperature per layer
         """
+        if getattr(self, 'picaso', None) is not None: self.picaso.inputs.setdefault('references', {})['picaso.parameterizations.Parameterize.pt_knots'] = True
         if isinstance(P_knots, dict):
             P_knots = [P_knots[k]["value"] for k in sorted(P_knots.keys())]
         
@@ -718,11 +729,12 @@ class Parameterize(GridFitter):
 
         return pd.DataFrame(dict(pressure=pressure, temperature=temp_by_level))
 
-    @cite('10.3847/1538-3881/acf768')  
+    @cite('10.3847/1538-3881/acf768', feature='P–T profile (Zhang et al. 2023)')
     def pt_zj23(self, pressures, dTs, Tbottom):
         """"
         Zhang+24 profile (fits dlogT/dlogP instead of T)
         """
+        if getattr(self, 'picaso', None) is not None: self.picaso.inputs.setdefault('references', {})['picaso.parameterizations.Parameterize.pt_zj23'] = True
         if isinstance(pressures, dict):
             pressures = [pressures[k]["value"] for k in sorted(pressures.keys())]
 
@@ -746,7 +758,7 @@ class Parameterize(GridFitter):
 
         return pd.DataFrame(dict(pressure=pressure, temperature=clippedT[::-1]))
 
-    @cite('10.1051/0004-6361/200913396')
+    @cite('10.1051/0004-6361/200913396', feature='P–T profile (Guillot)')
     def pt_guillot(self, Teq, T_int, logg1, logKir, alpha):
         """
         Creates temperature pressure profile given parameterization in Guillot 2010 TP profile
@@ -774,6 +786,7 @@ class Parameterize(GridFitter):
             Pressure grid
                 
         """
+        if getattr(self, 'picaso', None) is not None: self.picaso.inputs.setdefault('references', {})['picaso.parameterizations.Parameterize.pt_guillot'] = True
         kv1, kv2 =10.**(logg1+logKir),10.**(logg1+logKir)
         kth=10.**logKir
 

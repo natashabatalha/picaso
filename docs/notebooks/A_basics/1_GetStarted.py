@@ -5,9 +5,9 @@
 #       extension: .py
 #       format_name: percent
 #       format_version: '1.3'
-#       jupytext_version: 1.19.1
+#       jupytext_version: 1.19.6
 #   kernelspec:
-#     display_name: pic312
+#     display_name: Python 3 (ipykernel)
 #     language: python
 #     name: python3
 # ---
@@ -154,7 +154,7 @@ df = start_case.spectrum(opacity,calculation='reflected')#other options: transmi
 df.keys()
 
 # %% [markdown]
-# ## Re=grid Opacities to Constant Resolution
+# ## Regrid Opacities to Constant Resolution
 #
 
 # %%
@@ -241,3 +241,13 @@ wno_nowater, alb_nowater= jdi.mean_regrid(wno_nowater, alb_nowater , R=150)
 fig = jpi.spectrum(wno, alb, plot_width=500)
 fig.line(1e4/wno_nowater, alb_nowater, line_width=2, color='red')
 jpi.show(fig)
+
+# %% [markdown]
+# ## What should I cite?
+#
+# PICASO keeps track of the methods your model used. `display_references` shows which papers go with which part of your model, with links to each DOI. See the [References tutorial](https://natashabatalha.github.io/picaso/notebooks/References.html) to also get the opacity line lists, write a `.bib` file, or save the references with your model.
+
+# %%
+jdi.display_references(start_case)
+
+# %%

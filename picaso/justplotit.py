@@ -30,6 +30,7 @@ from scipy.stats import pearsonr, binned_statistic
 from .fluxes import blackbody, get_transit_1d
 from .opacity_factory import *
 from .climate import convec, namedtuple, calculate_atm
+from .references import cite
 
 # plotly is an optional dependency, so it is only imported when backend='plotly' is requested
 BACKENDS = ('bokeh', 'matplotlib', 'plotly')
@@ -1347,6 +1348,7 @@ def phase_curve(allout, to_plot, collapse=None, R=100,
     
     return phases, all_curves, all_ws, fig
 
+@cite('10.3847/1538-4357/aadd9e', feature='Contribution function')
 def thermal_contribution(full_output, tau_max=1.0,R=100, backend='matplotlib', **kwargs):
     """
     Computer the contribution function from https://doi.org/10.3847/1538-4357/aadd9e equation 4
@@ -2483,6 +2485,7 @@ class Analyzer:
         else:
             return fig
 
+    @cite('10.3847/1538-4357/aadd9e', feature='Contribution function')
     def thermal_contribution(self, tau_max=1.0, R=100, backend=None, **kwargs):
         """
         Emission contribution function from https://doi.org/10.3847/1538-4357/aadd9e equation 4.

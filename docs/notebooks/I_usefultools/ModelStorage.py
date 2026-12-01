@@ -46,11 +46,18 @@ pl.star(opa, 5000,0,4, radius=1, radius_unit=u.Unit("R_sun"), semi_major=1, semi
 df= pl.spectrum(opa, calculation='reflected', full_output=True)
 
 
+# %% [markdown]
+# Adding `get_method_references=True` and `get_opa_references=True` also saves the papers to cite for this model (the methods it used and its opacity line lists) in the file, so anyone you share it with knows what to cite. See the [References tutorial](https://natashabatalha.github.io/picaso/notebooks/References.html) for more.
+
 # %%
-preserve = jdi.output_xarray(df,pl,savefile='/data/picaso_dbs/model.nc')
+preserve = jdi.output_xarray(df,pl,savefile='/data/picaso_dbs/model.nc',
+                             get_method_references=True, get_opa_references=True)
 
 # %%
 preserve
+
+# %%
+jdi.display_references(preserve)
 
 # %% [markdown]
 # ## Reusing your run with xarray
@@ -65,11 +72,23 @@ ds = jdi.xr.load_dataset('/data/picaso_dbs/model.nc')
 reuse = jdi.input_xarray(ds, opa)
 new_model = reuse.spectrum(opa, calculation='reflected+thermal', full_output=True)
 
+# %% [markdown]
+# The references came back with the saved file:
+
 # %%
-new_output= jdi.output_xarray(new_model, reuse)
+jdi.display_references(ds, show='methods')
+
+# %%
+new_output= jdi.output_xarray(new_model, reuse, get_method_references=True)
 
 # %%
 new_output
+
+# %% [markdown]
+# This new model also computed thermal emission, so its references include the thermal radiative transfer:
+
+# %%
+jdi.display_references(new_output)
 
 # %% [markdown]
 # ## Adding meta data

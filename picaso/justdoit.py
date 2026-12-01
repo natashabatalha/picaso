@@ -49,6 +49,7 @@ import math
 import xarray as xr
 from joblib import Parallel, delayed, cpu_count
 import h5py
+from .references import cite, ReferenceTable, method_references, opacity_references, _load_references
 
 # #testing error tracker
 # from loguru import logger 
@@ -169,6 +170,10 @@ def picaso(bundle,opacityclass, dimension = '1d',calculation='reflected',
     constant_back = inputs['approx']['rt_params']['common']['TTHG_params']['constant_back']
     constant_forward = inputs['approx']['rt_params']['common']['TTHG_params']['constant_forward']
     raman_approx =inputs['approx']['rt_params']['common']['raman']
+    #record the RT setup so references.run_functions can name the cited functions this run used
+    #(one dict write; nothing is recorded inside the RT loops)
+    inputs.setdefault('references', {})['|'.join(('spectrum', dimension, calculation, rt_method, str(raman_approx),
+        getattr(getattr(opacityclass, 'get_opacities', None), '__name__', '')))] = True
     #define delta eddington approximinations 
     delta_eddington = inputs['approx']['rt_params']['common']['delta_eddington']
 
@@ -798,7 +803,7 @@ def merge_xarrays(ds1, ds2):
 
     return ds_final
     
-def output_xarray(df, picaso_class, add_output={}, savefile=None): 
+def output_xarray(df, picaso_class, add_output={}, savefile=None, get_method_references=False, get_opa_references=False): 
     """
     This function converts all picaso output to xarray which is easy to save 
     It is recommended for reuse and reproducibility of models. the returned 
@@ -826,6 +831,13 @@ def output_xarray(df, picaso_class, add_output={}, savefile=None):
         return an empty dictionary that you can fill. 
     savefile : str 
         Optional, if string it will save a xarray file for you 
+    get_method_references : bool
+        Optional, default False. If True, saves the papers for the methods this model used
+        (e.g. Toon et al. 1989 for get_reflected_1d, Batalha et al. 2026 for virga) in
+        ds.attrs['method_references']. Show them with justdoit.display_references(ds)
+    get_opa_references : bool
+        Optional, default False. If True, saves the line-list papers for the molecules in
+        this model in ds.attrs['opacity_references']. Show them with justdoit.display_references(ds)
     
     Returns
     -------
@@ -1073,6 +1085,14 @@ def output_xarray(df, picaso_class, add_output={}, savefile=None):
     if 'dtdp' in data_vars.keys():
         coords['pressure_layer'] = (["pressure_layer"], full_output['layer']['pressure'] ,{'units': full_output['layer']['pressure_unit']})
 
+    #references: saved as JSON rows so the file is self-contained (see display_references)
+    if get_method_references or get_opa_references:
+        refs = _load_references()
+        if get_method_references:
+            attrs['method_references'] = json.dumps(method_references(picaso_class.inputs.get('references', {}), refs=refs))
+        if get_opa_references:
+            attrs['opacity_references'] = json.dumps(opacity_references(list(full_output['layer']['mixingratios'].keys()), refs=refs))
+
     # put data into a dataset where each
     ds = xr.Dataset(
         data_vars=data_vars,
@@ -1083,6 +1103,52 @@ def output_xarray(df, picaso_class, add_output={}, savefile=None):
     if isinstance(savefile, str): ds.to_netcdf(savefile)
 
     return ds
+
+def display_references(model, show='all'):
+    """
+    Show the papers to cite for a model: which function (or opacity source) needs which paper.
+
+    In a notebook this displays as a table grouped by feature (e.g. "Reflected light",
+    "Clouds (Virga)"), with each DOI as a link. It can also write a .bib file.
+
+    Parameters
+    ----------
+    model : xarray.Dataset or justdoit.inputs
+        - an xarray from output_xarray(df, case, get_method_references=True, get_opa_references=True)
+          (also one read back from a saved file with xr.load_dataset)
+        - or the inputs class you ran (case), for the methods it has used so far
+    show : str
+        'all' (default), 'methods' or 'opacities'
+
+    Returns
+    -------
+    references.ReferenceTable
+        displays as a table; also has .table (pandas.DataFrame), .dois and .to_bib(filename)
+
+    Examples
+    --------
+    >>> ds = jdi.output_xarray(df, case, get_method_references=True, get_opa_references=True)
+    >>> refs = jdi.display_references(ds)
+    >>> refs                         #table in a notebook
+    >>> refs.to_bib('picaso_refs.bib')
+    """
+    if show not in ('all', 'methods', 'opacities'):
+        raise ValueError(f"show must be 'all', 'methods' or 'opacities', not {show!r}")
+    if isinstance(model, xr.Dataset):
+        rows = []
+        for attr in ('method_references', 'opacity_references'):
+            if attr in model.attrs:
+                rows += json.loads(model.attrs[attr])
+        if len(rows) == 0:
+            raise ValueError('No references are saved in this xarray. Make it with '
+                'output_xarray(df, case, get_method_references=True, get_opa_references=True)')
+    elif isinstance(model, inputs):
+        rows = method_references(model.inputs.get('references', {}))
+    else:
+        raise TypeError('model must be an xarray.Dataset from output_xarray or a justdoit.inputs class')
+    if show != 'all':
+        rows = [r for r in rows if r['section'] == {'methods': 'Methods', 'opacities': 'Opacities'}[show]]
+    return ReferenceTable(rows)
 
 def input_xarray(xr_usr, opacity,calculation='planet',approx_kwargs={}):
     """
@@ -1412,6 +1478,7 @@ def find_press(at_tau, a, b, c):
         at_press.append(np.interp([at_tau],a[:,iw],c)[0])
     return at_press
 
+@cite('10.1088/0004-637X/724/1/189', feature='Bond albedo')
 def _phase_integral(phases, albedo_by_phase, geometric_albedo=None, weights=None):
     """
     Spherical albedo and phase integral from albedo spectra at several phase angles.
@@ -1485,6 +1552,7 @@ def _phase_integral(phases, albedo_by_phase, geometric_albedo=None, weights=None
                                                      / geometric_albedo[has_geometric_albedo])
     return spherical_albedo, phase_integral_spectrum
 
+@cite('10.3847/1538-4357/ab1b51', '10.1088/0004-637X/724/1/189', feature='Bond albedo')
 def _flux_weighted_albedo(wno, albedo, stellar_flux):
     """
     Stellar-flux-weighted average of an albedo spectrum (eq. 18 of Batalha et al. 2019;
@@ -1698,7 +1766,9 @@ class inputs():
 
         _paths.require_refdata()
         self.inputs = json.load(open(os.path.join(__refdata__,'config.json')))
-        
+        #cited functions used to build and run this model, see references.run_functions
+        self.inputs['references'] = {}
+
         if 'brown' in calculation:
             self.setup_nostar()
         
@@ -2716,6 +2786,7 @@ class inputs():
         kz = kzz_dict.get('constant_kzz', kzz_dict.get('sc_kzz', kzz_dict.get('kz',None)))
         return np.array(kz)
     
+    @cite('10.1088/0004-637X/797/1/41', '10.3847/2515-5172/add407', feature='Disequilibrium chemistry (quenching)')
     def adjust_quench_chemistry(self, quench_levels,chemistry_table=None):
         """
         Adjusts the abundances of quenched species in the chemistry profile based on the provided quench levels.
@@ -2726,6 +2797,7 @@ class inputs():
         quench_levels : dict
             Dictionary with the quench levels for each molecule.
         """
+        self.inputs.setdefault('references', {})['picaso.justdoit.inputs.adjust_quench_chemistry'] = True
         extend_deeper = False
         kinetic_CO2=True #since our old way was an "error" it seems like we should include htis as an option to be false
         
@@ -2979,9 +3051,14 @@ class inputs():
                     "or set add_clouds=False for the cloudy profile without cloud opacity.")
             self.clouds(df=read_diamondback_cld(cld_file))
 
+        if grid == 'diamondback':
+            self.inputs.setdefault('references', {})['picaso.sonora.read_diamondback_pt'] = True
+            if add_clouds and (not np.isnan(row['fsed'])):
+                self.inputs['references']['picaso.sonora.read_diamondback_cld'] = True
         self.inputs['atmosphere']['sonora_filename'] = os.path.basename(filename)
         self.inputs['atmosphere']['sonora_params'] = {k:float(row[k]) for k in options.columns if k != 'filename'}
 
+    @cite('10.3847/PSJ/ae0e1c', feature='Chemical equilibrium (Photochem, on the fly)')
     def chemeq_on_the_fly(self, cto_absolute, log_mh, method='sonora-approx', chemeq_solver_init_args={}):
         """
         Compute chemical equilibrium abundances for the current pressure–temperature
@@ -3018,6 +3095,7 @@ class inputs():
         - Only gas abundances returned by the solver are currently written back to
           the profile; condensate information is discarded.
         """
+        self.inputs.setdefault('references', {})['picaso.justdoit.inputs.chemeq_on_the_fly'] = True
 
         # Initialize if needed
         # NEB edit -- if climate is not initialized then we do not need to save this initialization
@@ -3066,6 +3144,7 @@ class inputs():
         for key in gases:
             self.inputs['atmosphere']['profile'][key] = gases[key]
 
+    @cite('10.3847/1538-4357/ac141d', '10.3847/1538-4357/ae47ff', feature='Chemical equilibrium (Visscher tables)')
     def chemeq_visscher_2121(self, cto_absolute, log_mh, feh_tolerance=0.1, co_tolerance=0.05):#, interp_window = 11, interp_poly=2):
         """
         Author of Data: Channon Visscher
@@ -3160,6 +3239,7 @@ class inputs():
             (Optional) How far cto_absolute is allowed to fall outside the edges of the grid
             before an exception is raised. Default = 0.05
         """
+        self.inputs.setdefault('references', {})['picaso.justdoit.inputs.chemeq_visscher_2121'] = True
         target_feh=log_mh
         target_co=cto_absolute
         directory = os.path.join(__refdata__,'chemistry','visscher_grid_2121') 
@@ -3276,6 +3356,7 @@ class inputs():
 
         self.chem_interp(a)
 
+    @cite('10.3847/1538-4357/ac141d', feature='Chemical equilibrium (Visscher tables)')
     def chemeq_visscher_1060(self, c_o, log_mh):#, interp_window = 11, interp_poly=2):
         """
         Author of Data: Channon Visscher
@@ -3314,6 +3395,7 @@ class inputs():
             Will find the nearest value to 0.0, 0.5, 1.0, 1.5, 1.7, 2.0
             Solar = 0
         """
+        self.inputs.setdefault('references', {})['picaso.justdoit.inputs.chemeq_visscher_1060'] = True
         #allowable cos 
         cos = np.array([0.25,0.5,1.0,1.5,2.0,2.5])
         #allowable fehs
@@ -3547,6 +3629,7 @@ class inputs():
         
         return pressure
     
+    @cite('10.1051/0004-6361/200913396', feature='P–T profile (Guillot)')
     def guillot_pt(self, Teq, T_int=100, logg1=-1, logKir=-1.5, alpha=0.5,nlevel=61, p_bottom = 1.5, p_top = -6):
         """
         Creates temperature pressure profile given parameterization in Guillot 2010 TP profile
@@ -3580,6 +3663,7 @@ class inputs():
             Pressure grid
                 
         """
+        self.inputs.setdefault('references', {})['picaso.justdoit.inputs.guillot_pt'] = True
         kv1, kv2 =10.**(logg1+logKir),10.**(logg1+logKir)
         kth=10.**logKir
 
@@ -4542,6 +4626,7 @@ class inputs():
             self.inputs['clouds']['fthin_cld'] = fthin_cld
 
 
+    @cite('10.3847/1538-3881/ae29e5', feature='Clouds (Virga)')
     def virga(self, condensates, directory,
         fsed=1, b=1, eps=1e-2, param='const', 
         mh=1, mmw=2.2, kz_min=1e5, sig=2,
@@ -4616,6 +4701,7 @@ class inputs():
             when spheres grow large enough to become aggregates (this applies only when r_mon is fixed. If N_mon is fixed instead, any value of k0 is fine). 
 
         """
+        self.inputs.setdefault('references', {})['picaso.justdoit.inputs.virga'] = True
         #stages inputs for cloudy run and also get kwargs for clouds function which we run at the end of this 
         clouds_kwargs=dict(do_holes=do_holes,fhole=fhole,fthin_cld=fthin_cld)
         self.inputs['clouds']['do_holes']=do_holes
@@ -4925,6 +5011,7 @@ class inputs():
         self.inputs['clouds']['profile'] = ds 
         self.inputs['clouds']['wavenumber'] = ds.coords['wno'].values
 
+    @cite('10.3847/1538-4357/ae5101', feature='Clouds (Nimbus)')
     def nimbus(self, condensates, mh=1, mmw=2.2, gas_mmr=None, verbose=True,
         do_holes=False,fhole=None,fthin_cld=None):
         """
@@ -4953,6 +5040,7 @@ class inputs():
         fthin_cld : float
             Scales the hole (the clear part) such that fthin_cld=0 would simply be a fully clear patch
         """
+        self.inputs.setdefault('references', {})['picaso.justdoit.inputs.nimbus'] = True
         if Nimbus is None:
             raise ImportError("The nimbus cloud model is not installed. Install it with "
                 "`pip install \"picaso[nimbus]\"` and install MieNet with "
@@ -5160,6 +5248,7 @@ class inputs():
         self.inputs['approx']['p_reference']= p_reference
         
 
+    @cite('10.3847/1538-4357/ac658c', feature='Phase curves')
     def phase_curve(self, opacityclass,  full_output=False, 
         plot_opacity= False,n_cpu =1,verbose=True ): 
         """
@@ -5174,6 +5263,7 @@ class inputs():
         n_cpu : int 
             (Optional) Default = 1 (no parallelization). Number of cpu to parallelize calculation.
         """
+        self.inputs.setdefault('references', {})['picaso.justdoit.inputs.phase_curve'] = True
         phases = self.inputs['phase_angle']
         calculation = self.inputs['disco']['calculation']
         all_geom = self.inputs['disco']
@@ -5198,6 +5288,7 @@ class inputs():
         #return dict such that each key is a different phase 
         return {iphase:results[i] for i,iphase in enumerate(phases)}
 
+    @cite('10.1088/0004-637X/724/1/189', feature='Bond albedo')
     def bond_albedo(self, opacityclass, n_phase=12, phase_grid=None, num_gangle=8,
         num_tangle=8, n_cpu=1, verbose=False):
         """
@@ -5252,6 +5343,7 @@ class inputs():
         >>out = case.bond_albedo(opa, n_phase=12)
         >>out['bond_albedo']
         """
+        self.inputs.setdefault('references', {})['picaso.justdoit.inputs.bond_albedo'] = True
         #a Bond albedo needs an illuminating star
         if 'nostar' in str(self.inputs['star'].get('database', 'nostar')):
             raise Exception('bond_albedo requires a star. Set one with the `star` function.')
@@ -5581,6 +5673,7 @@ class inputs():
         self.inputs['climate']['inject_beam'] = inject_beam
         self.inputs['climate']['beam_profile'] = beam_profile
     
+    @cite('10.3847/1538-4357/ac9f48', '10.3847/1538-4357/ae47ff', feature='Climate')
     def climate(self, opacityclass, save_all_profiles = False, with_spec=False,
         save_all_kzz = False, diseq_chem = False, self_consistent_kzz =True
         ,verbose=True, damping=False, watch=None):#,
@@ -5627,7 +5720,12 @@ class inputs():
             period-2 limit cycles that can otherwise prevent convergence. Has no
             effect on chemical-equilibrium runs. Default False.
         """
-        #save to user 
+        self.inputs.setdefault('references', {})['picaso.justdoit.inputs.climate'] = True
+        if diseq_chem:
+            self.inputs['references']['picaso.climate.update_quench_levels'] = True
+        if getattr(getattr(opacityclass, 'get_opacities', None), '__name__', '') == 'get_opacities_deq_onfly':
+            self.inputs['references']['picaso.optics.RetrieveCKs.mix_my_opacities_gasesfly'] = True
+        #save to user
         all_out = {}
         
         #get necessary parameters from opacity ck-tables 

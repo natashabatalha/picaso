@@ -28,6 +28,7 @@ from astropy.io import fits
 import spectres
 import contextlib
 import urllib.parse
+from .references import cite
 
 #all these come from justdoit
 #import os
@@ -226,6 +227,30 @@ def references(driver_file=None, driver_dict=None):
                     dois['clouds'][func_name] = cites
 
     return dois
+
+def display_references(driver_file=None, driver_dict=None):
+    """
+    Show the papers for the parameterizations selected in a driver file, as a table
+    (feature, function, paper, DOI link), without running any calculation.
+
+    Same inputs as `references`, which returns the plain {section: {function: [doi, ...]}} dict.
+
+    Parameters
+    ----------
+    driver_file : str
+        Path to a driver toml file (as used by driver.run)
+    driver_dict : dict
+        Already-loaded driver config (alternative to driver_file)
+
+    Returns
+    -------
+    references.ReferenceTable
+        displays as a table in a notebook; also has .table, .dois and .to_bib(filename)
+    """
+    from .references import ReferenceTable, method_references, _resolve
+    funcs = [_resolve(func) for section in references(driver_file=driver_file, driver_dict=driver_dict).values()
+             for func in section]
+    return ReferenceTable(method_references([func for func in funcs if func]))
 
 def is_valid_astropy_unit(unit_str):
     try:
@@ -1419,6 +1444,7 @@ def register_sampler(name):
         return func
     return decorator
 
+@cite('10.1093/mnras/staa278', feature='Retrieval sampler (dynesty)')
 @register_sampler('dynesty')
 def run_dynesty(config, loglike_fn, hypercube_fn, ndims, pool, prior_config):
     try:
@@ -1454,6 +1480,7 @@ def run_dynesty(config, loglike_fn, hypercube_fn, ndims, pool, prior_config):
                        **run_args)
     return sampler
 
+@cite('10.21105/joss.03001', feature='Retrieval sampler (UltraNest)')
 @register_sampler('ultranest')
 def run_ultranest(config, loglike_fn, hypercube_fn, ndims, pool, prior_config):
     """
@@ -1491,6 +1518,7 @@ def run_ultranest(config, loglike_fn, hypercube_fn, ndims, pool, prior_config):
     sampler.run(**run_args)
     return sampler
 
+@cite('10.1093/mnras/stad2441', feature='Retrieval sampler (nautilus)')
 @register_sampler('nautilus')
 def run_nautilus(config, loglike_fn, hypercube_fn, ndims, pool, prior_config):
     """Run a retrieval with the Nautilus importance nested sampler."""

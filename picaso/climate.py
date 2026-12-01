@@ -17,6 +17,7 @@ from .climate_log import (ClimateReporter, new_newton_diagnostics, N_NEWTON_COLU
 import os
 
 from collections import namedtuple
+from .references import cite
 
 
 convergence_criteriaT = namedtuple('Conv',['max_inner_iterations','max_outer_iterations','inner_threshold','outer_threshold','step_multiplier'])
@@ -30,6 +31,7 @@ def climate_reporter(bundle, verbose):
     reporter = getattr(bundle, 'climate_reporter', None)
     return reporter if reporter is not None else ClimateReporter(verbose)
 
+@cite('10.1088/0004-637X/797/1/41', '10.3847/1538-4357/ad18c2', '10.3847/2515-5172/add407', feature='Disequilibrium chemistry (quenching)')
 def update_quench_levels(bundle, Atmosphere, kz, grav,verbose=False): 
     """
     Compute and update the quench levels for disequilibrium chemistry

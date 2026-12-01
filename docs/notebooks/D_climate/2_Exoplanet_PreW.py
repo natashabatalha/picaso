@@ -246,6 +246,15 @@ import importlib;importlib.reload(jpi)
 cp, adiabat, dtdp, pressure = jpi.pt_adiabat(out, cl_run, opacity_ck, plot=True)
 
 # %%
-jdi.output_xarray(out,cl_run,savefile='w39.nc')
+preserve = jdi.output_xarray(out,cl_run,savefile='w39.nc', get_method_references=True)
+preserve
+
+# %% [markdown]
+# ### What should I cite for this climate model?
+#
+# `get_method_references=True` saved the papers for the methods this model used (see the [References tutorial](https://natashabatalha.github.io/picaso/notebooks/References.html)):
+
+# %%
+jdi.display_references(preserve)
 
 # %%

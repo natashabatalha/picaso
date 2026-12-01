@@ -133,7 +133,7 @@ def test_citations_and_references():
 		pass
 
 	assert get_citations('sample_func') == ('10.0000/dummy_doi_1', '10.0000/dummy_doi_2')
-	assert 'sample_func' in all_citations()
+	assert any(key.endswith('.sample_func') for key in all_citations())
 
 	dummy_config = {
 		'temperature': {'profile': 'zj23'},
