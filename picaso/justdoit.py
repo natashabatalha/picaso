@@ -34,6 +34,7 @@ import numpy as np
 _trapz = np.trapezoid if hasattr(np, 'trapezoid') else np.trapz
 import pandas as pd
 import copy
+import functools
 import json
 import tempfile
 import warnings
@@ -56,6 +57,7 @@ from .references import cite, ReferenceTable, method_references, opacity_referen
 __refdata__ = os.environ.get('picaso_refdata')
 from ._version import __version__
 from . import paths as _paths
+from .references import cite
 
 LODDERS2020_C_TO_O = 0.54939759398
 
@@ -620,7 +622,14 @@ def picaso(bundle,opacityclass, dimension = '1d',calculation='reflected',
     returns = {}
     returns['wavenumber'] = wno
     #returns['flux'] = flux
-    if 'transmission' in calculation: 
+    if 'transmission' in calculation:
+        #unocculted stellar heterogeneity (transit light source effect), see inputs.tlse()
+        tlse = inputs['star'].get('tlse', None) if isinstance(inputs['star'], dict) else None
+        if tlse is not None:
+            epsilon = tlse['epsilon']
+            if len(epsilon) != len(wno):
+                epsilon = np.interp(wno, tlse['wno'], epsilon)
+            rprs2 = rprs2 * epsilon
         returns['transit_depth'] = rprs2
 
     #COMPRESS FULL TANGLE-GANGLE FLUX OUTPUT ONTO 1D FLUX GRID
@@ -1024,7 +1033,12 @@ def output_xarray(df, picaso_class, add_output={}, savefile=None, get_method_ref
             attrs['stellar_params']['database'] = stellar_params.get('database', picaso_class.inputs['star'].get('database',None)) 
             attrs['stellar_params']['steff'] = stellar_params.get('steff', picaso_class.inputs['star'].get('temp',None)) 
             attrs['stellar_params']['feh'] = stellar_params.get('feh', picaso_class.inputs['star'].get('metal',None)) 
-            attrs['stellar_params']['logg'] = stellar_params.get('logg', picaso_class.inputs['star'].get('logg',None)) 
+            attrs['stellar_params']['logg'] = stellar_params.get('logg', picaso_class.inputs['star'].get('logg',None))
+            #unocculted stellar heterogeneity applied to the transit depth (inputs.tlse())
+            tlse = picaso_class.inputs['star'].get('tlse', None)
+            if tlse is not None:
+                for ikey in ['fhet', 'thet', 'tphot']:
+                    attrs['stellar_params'][ikey] = tlse[ikey]
         #optional could be nan
         rs = picaso_class.inputs['star'].get('radius',np.nan)
         if np.isfinite(rs):
@@ -1591,6 +1605,41 @@ def _flux_weighted_albedo(wno, albedo, stellar_flux):
                                   nan=0.0, posinf=0.0, neginf=0.0)
     return (_trapz(x=wavelength_cm, y=flux_weighted)
             / _trapz(x=wavelength_cm, y=stellar_flux))
+
+def _source_spectrum_to_wno(spec):
+    """(wavenumber [cm-1], flux [erg/cm3/s]) of a synphot SourceSpectrum, increasing in wavenumber."""
+    wno = 1e4/(spec.waveset).to(u.um).value[::-1]
+    flux = spec(spec.waveset, flux_unit=u.Unit('erg*cm^(-3)*s^(-1)')).value[::-1]
+    return wno, flux
+
+@functools.lru_cache(maxsize=16)
+def _grid_stellar_spectrum(database, temp, metal, logg):
+    """
+    (wavenumber [cm-1], flux [erg/cm3/s]) of a stellar grid model (stsynphot), increasing in wavenumber.
+    Used by inputs.star() and inputs.tlse().
+
+    Results are cached (functools.lru_cache): calling again with the same (database, temp, metal, logg)
+    returns the stored arrays instead of re-reading and interpolating the grid files. Up to 16 spectra
+    are kept, the least recently used is dropped first. This matters in retrievals, where star() and
+    tlse() run for every likelihood call but most stellar parameters are fixed. The returned arrays are
+    shared by every caller, so they are read-only: copy them before changing them in place.
+    """
+    if database is None: database = 'phoenix'
+    if not os.path.isdir(os.path.join(os.environ.get('PYSYN_CDBS', ''), 'grid', database)):
+        raise FileNotFoundError(_paths.missing_stellar_message(database))
+    wno, flux = _source_spectrum_to_wno(sts.grid_to_spec(database, temp, metal, logg))
+    wno.flags.writeable = False
+    flux.flags.writeable = False
+    return wno, flux
+
+def _bin_stellar_spectrum(wno_star, flux_star, wno):
+    """Stellar spectrum binned (mean) onto `wno`, interpolated where the spectrum is too coarse to bin."""
+    flux_interp = np.interp(wno, wno_star, flux_star)
+    _x, flux_bin = mean_regrid(wno_star, flux_star, newx=wno)
+    #where the star wasn't high enough resolution replace no bins with interpolated values
+    nobins = np.isnan(flux_bin)
+    flux_bin[nobins] = flux_interp[nobins]
+    return flux_bin
 
 def opannection(
     wave_range=None, 
@@ -2231,17 +2280,14 @@ class inputs():
             wave = star['w']
             user_spectrum = dict(wave=wave, flux=flux)
             ST_SS = SourceSpectrum(Empirical1D, points=wave*u.Unit(w_unit), lookup_table=flux*u.Unit(f_unit))
+            wno_star, flux_star = _source_spectrum_to_wno(ST_SS)
         elif ((not isinstance(temp, type(None))) & (not isinstance(metal, type(None))) & (not isinstance(logg, type(None)))):
             if database is None: database = 'phoenix'
             user_spectrum = None
-            if not os.path.isdir(os.path.join(os.environ.get('PYSYN_CDBS', ''), 'grid', database)):
-                raise FileNotFoundError(_paths.missing_stellar_message(database))
-            ST_SS = sts.grid_to_spec(database, temp, metal, logg)
+            #cached and read-only, see _grid_stellar_spectrum
+            wno_star, flux_star = _grid_stellar_spectrum(database, float(temp), float(metal), float(logg))
         else: 
             raise Exception("Must enter 1) filename,w_unit & f_unit OR 2)temp, metal & logg ")
-
-        wno_star = 1e4/(ST_SS.waveset).to(u.um).value[::-1]
-        flux_star = ST_SS(ST_SS.waveset,flux_unit=u.Unit('erg*cm^(-3)*s^(-1)')).value[::-1]
         
         # energies integrated over each wavenumber bin? (always True for climate, see approx)
         integrated_energy = self.inputs['approx'].get('integrated_energy', False)
@@ -2301,12 +2347,7 @@ class inputs():
             bin_flux_star = fine_flux_star          
             unit_flux =  'ergs cm^{-2} s^{-1}'
         elif self.inputs['approx']['rt_params']['common']['raman'] != 0:
-            flux_star_interp = np.interp(wno_planet, wno_star, flux_star)
-            _x,bin_flux_star = mean_regrid(wno_star, flux_star,newx=wno_planet)
-            #where the star wasn't high enough resolution  
-            idx_nobins = np.where(np.isnan(bin_flux_star))[0]
-            #replace no bins with interpolated values 
-            bin_flux_star[idx_nobins] = flux_star_interp[idx_nobins]
+            bin_flux_star = _bin_stellar_spectrum(wno_star, flux_star, wno_planet)
             opannection.unshifted_stellar_spec =bin_flux_star
             unit_flux =  'ergs cm^{-2} s^{-1} cm^{-1}'
         
@@ -2334,9 +2375,69 @@ class inputs():
         self.inputs['star']['w_unit'] = w_unit
         self.inputs['star']['f_unit'] = f_unit 
         self.inputs['star']['user_spectrum'] = user_spectrum
+        #a new star invalidates any stellar heterogeneity set up for the previous one (see tlse())
+        self.inputs['star']['tlse'] = None
+
+    @cite('10.3847/1538-4357/aaa08c')
+    def tlse(self, opannection, fhet=0.0, thet=None, tphot=None):
+        """
+        Accounts for unocculted stellar heterogeneities (spots or faculae) through the
+        transit light source effect (TLSE) of Rackham et al. 2018 (ApJ 853, 122).
+        Must be called after `star()`, and only works with stellar grid models
+        (`star(temp=, metal=, logg=)`), not a user supplied stellar spectrum.
+
+        A single heterogeneity component at temperature `thet` covers a fraction
+        `fhet` of the visible stellar disk, and the rest of the disk (including the
+        transit chord) is photosphere at temperature `tphot`. The observed transit
+        depth is then the true transit depth times (Rackham et al. 2018 Eqn. 2)
+
+            epsilon = 1 / (1 - fhet * (1 - S_het / S_phot))
+
+        where S_het and S_phot are the stellar grid spectra at `thet` and `tphot` (with
+        the metallicity, logg and database given to `star()`). This is the
+        (fhet, Thet, Tphot) parameterization used in e.g. Moran et al. 2023 (doi:10.3847/2041-8213/accb9c).
+        `thet` < `tphot` describes spots and `thet` > `tphot` faculae.
+
+        This only changes transit depth calculations: reflected light and thermal
+        emission are unaffected. fhet=0 (or thet=tphot) gives epsilon=1, i.e. no heterogeneity.
+
+        Parameters
+        ----------
+        opannection : class picaso.RetrieveOpacities
+            Opacity class, needed for the wavenumber grid
+        fhet : float
+            Fraction (0-1) of the visible stellar disk covered by the heterogeneity. Default 0 (no heterogeneity).
+        thet : float
+            (Optional) Temperature (K) of the heterogeneity. Default = tphot
+        tphot : float
+            (Optional) Temperature (K) of the stellar photosphere. Default = the `temp` given to `star()`
+        """
+        star = self.inputs['star']
+        if star.get('flux', None) is None or isinstance(star.get('flux'), str):
+            raise Exception('Run star() with a stellar grid model (temp, metal, logg) before tlse()')
+        if star.get('filename', None) is not None:
+            raise Exception('tlse() needs stellar grid models (star(temp=, metal=, logg=)), '
+                            'it cannot be used with a user supplied stellar spectrum (star(filename=))')
+        if not (0 <= fhet < 1):
+            raise ValueError(f'fhet must be between 0 and 1 (exclusive of 1), got {fhet}')
+
+        tphot = star['temp'] if tphot is None else tphot
+        thet = tphot if thet is None else thet
+        wno = opannection.wno
+
+        if (fhet == 0) or (thet == tphot):
+            epsilon = np.ones(len(wno))
+        else:
+            database, metal, logg = star['database'], star['metal'], star['logg']
+            s_phot = _bin_stellar_spectrum(*_grid_stellar_spectrum(database, float(tphot), float(metal), float(logg)), wno)
+            s_het = _bin_stellar_spectrum(*_grid_stellar_spectrum(database, float(thet), float(metal), float(logg)), wno)
+            epsilon = 1.0 / (1.0 - fhet * (1.0 - s_het / s_phot))
+
+        self.inputs['star']['tlse'] = {'fhet': fhet, 'thet': thet, 'tphot': tphot,
+                                       'wno': wno, 'epsilon': epsilon}
 
 
-    def atmosphere(self, df=None, filename=None, exclude_mol=None, 
+    def atmosphere(self, df=None, filename=None, exclude_mol=None,
         mh=None, cto_absolute=None, cto_relative=None, chem_method=None,
         #for now the next line is only climate params 
         quench=False,no_ph3=False,cold_trap=False,vol_rainout=False,

@@ -18,7 +18,7 @@
     {% if root or not f.path %}
       {% for child in f.children %}{{ render(child, errors) }}{% endfor %}
     {% else %}
-      <fieldset class="subsection">
+      <fieldset class="subsection{% if f.reveal %} subsection-reveal{% endif %}"{% if f.reveal %} id="s-{{ f.name|replace('.', '-') }}"{% endif %}>
         <legend>{{ f.label or f.key }}</legend>
         {% for child in f.children %}{{ render(child, errors) }}{% endfor %}
       </fieldset>
