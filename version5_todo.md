@@ -12,19 +12,20 @@ Release v5.0 from `gridtree`
 6. picaso-app for: setting up retrievals, creating spectra, climate models, viewing opacities or sonora grids, analyzing retrievals
 7. Easy data downloading (`picaso-data`)
 8. Optional enviornment setting for easier setup
-9. Modern docs with LLM docs builds
+9. Modern docs 
 10. Bond albedo function from Nagpal et al. 2026
 11. Adds Static Clouds to climate runs
 12. Adds direct energy_budget function and flux_analyzer function and tutorials that enable users to analyze radiative forcing (e.g., leaving a molecular opacity source from climate and checking heating/cooling). Checkout tutorials D_Climate/11_StaticClouds, D_Climate/10_Exoplanet_ExcludeMol.py and I_usefultools/Level_Fluxes.py
 13. One top level `sonora` function that reads all sonora files. tutorial that shows how to reproduce four major sonora runs (adds diamondback, elf owl, and flameskimmer)
-14. auto citation tracking for functions via @cite decorator. References.py tutorial updated
+14. auto citation tracking for functions via @cite decorator. References.py tutorial updated. Citations automatically go into xarray now based on fucntions ran.
+15. TLSE now for transit spectroscopy and works within retrieval tools. 
 
 ### Minor but useful changes 
 
 1. big get_thermal_1d speed ups (by eliminating per level calcs when needed)
 2. compute_opacity speed ups (by using numba decorators)
 3. better energy balance tutorials (and bug fix in how level fluxes were returned for reflected light) and functions to compute radiative heating/cooling. will help diagnose how off RCE retrieved profiels are 
-4. 
+4. SH is now integrated into level fluxes and benchmarked against Toon. It is not yet in plugged into climate but that would be exceptionally easy now for someone who wants to look into it. 
 
 v5 already changes results relative to v4 (PHOENIX default stellar grid, gravity / Boltzmann constant / CIA unit fixes). Because this is a major version, the other fixes that change results also go in v5. Each one gets an entry in `docs/migration_v5.md`.
 

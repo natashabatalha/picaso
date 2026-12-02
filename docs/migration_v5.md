@@ -49,6 +49,14 @@ In v4, the Toon thermal solver (`get_thermal_1d`, `get_thermal_3d`) returned the
 
 **What to do:** nothing. If you compare against v4 spectra, expect small differences in strong line cores. To limit how much the top layer matters in either version, put the top of your pressure grid where the atmosphere is optically thin.
 
+## Spherical harmonics level fluxes use `get_lvl_flux`
+
+In v4, `approx(rt_method='SH', calculate_fluxes='on')` asked the spherical harmonics (SH) solver for fluxes, and `get_lvl_flux=True` returned level fluxes only for `rt_method='toon'`. In v5, `get_lvl_flux=True` returns the upward and downward fluxes at every level and layer midpoint (`flux_plus`, `flux_minus`, `flux_plus_mdpt`, `flux_minus_mdpt`) for both Toon and SH, in reflected light and thermal emission, following Rooney et al. 2023. `calculate_fluxes='on'` still works, but it warns that it is deprecated and sets `get_lvl_flux=True`. If you call `fluxes.get_reflected_SH` or `fluxes.get_thermal_SH` directly, their arguments have changed: `flx` is replaced by `get_toa_intensity` and `get_lvl_flux`, and the thermal solver also takes `delta_wno` and `integrated_energy`.
+
+**What changes:** SH spectra are unchanged. SH runs with `get_lvl_flux=True` now also return level fluxes, which adds runtime.
+
+**What to do:** replace `calculate_fluxes='on'` with `get_lvl_flux=True`. If you call the SH solvers directly, update their arguments. See the [level fluxes tutorial](https://natashabatalha.github.io/picaso/notebooks/H_radiativetransfer/4_LevelFluxesSH.html).
+
 ## `output_xarray` keeps the planet mass and radius, and user stellar files
 
 In v4, `output_xarray` saved only the gravity when it was known, and dropped the planet mass and radius. A model read back with `input_xarray` then had constant gravity instead of GM/r², and could not compute `fpfs_*`. It also could not save a model whose star came from `star(filename=...)`: it raised an error about missing stellar parameters (issue #449).
