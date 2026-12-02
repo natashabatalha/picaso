@@ -154,6 +154,7 @@
         "picaso.justdoit.inputs.chemeq_visscher_2121": {"Marley et al. 2021 (Sonora Bobcat)": "10.3847/1538-4357/ac141d", "Mang et al. 2026 (PICASO 4.0)": "10.3847/1538-4357/ae47ff"},
         "picaso.justdoit.inputs.chemeq_visscher_1060": {"Marley et al. 2021 (Sonora Bobcat)": "10.3847/1538-4357/ac141d"},
         "picaso.justdoit.inputs.chemeq_on_the_fly": {"Wogan et al. 2025 (Photochem)": "10.3847/PSJ/ae0e1c"},
+        "picaso.justdoit.inputs.tlse": {"Rackham et al. 2018 (TLSE)": "10.3847/1538-4357/aaa08c"},
         "picaso.justdoit.inputs.virga": {"Batalha et al. 2026 (Virga)": "10.3847/1538-3881/ae29e5"},
         "picaso.justdoit.inputs.nimbus": {"Kiefer et al. 2026 (Nimbus)": "10.3847/1538-4357/ae5101"},
         "picaso.parameterizations.Parameterize.cloud_flex_fsed": {"Batalha et al. 2026 (Virga)": "10.3847/1538-3881/ae29e5"},

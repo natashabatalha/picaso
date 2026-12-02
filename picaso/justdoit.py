@@ -57,7 +57,6 @@ from .references import cite, ReferenceTable, method_references, opacity_referen
 __refdata__ = os.environ.get('picaso_refdata')
 from ._version import __version__
 from . import paths as _paths
-from .references import cite
 
 LODDERS2020_C_TO_O = 0.54939759398
 
@@ -1247,6 +1246,11 @@ def input_xarray(xr_usr, opacity,calculation='planet',approx_kwargs={}):
             case.inputs['star']['filename'] = _finditem(stellar_params,'filename')
         else:
             case.star(opacity, steff,feh,logg, database=database, **star_kwargs)
+            #unocculted stellar heterogeneity (inputs.tlse()), if the model used it
+            fhet = _finditem(stellar_params,'fhet')
+            if fhet is not None:
+                case.tlse(opacity, fhet=fhet, thet=_finditem(stellar_params,'thet'),
+                          tphot=_finditem(stellar_params,'tphot'))
 
     mp = _finditem(planet_params,'mp')
     rp = _finditem(planet_params,'rp')
@@ -2378,7 +2382,7 @@ class inputs():
         #a new star invalidates any stellar heterogeneity set up for the previous one (see tlse())
         self.inputs['star']['tlse'] = None
 
-    @cite('10.3847/1538-4357/aaa08c')
+    @cite('10.3847/1538-4357/aaa08c', feature='Stellar heterogeneity (TLSE)')
     def tlse(self, opannection, fhet=0.0, thet=None, tphot=None):
         """
         Accounts for unocculted stellar heterogeneities (spots or faculae) through the
@@ -2435,6 +2439,8 @@ class inputs():
 
         self.inputs['star']['tlse'] = {'fhet': fhet, 'thet': thet, 'tphot': tphot,
                                        'wno': wno, 'epsilon': epsilon}
+        #recorded whenever tlse() runs (even fhet=0), consistent with driver.references()
+        self.inputs.setdefault('references', {})['picaso.justdoit.inputs.tlse'] = True
 
 
     def atmosphere(self, df=None, filename=None, exclude_mol=None,

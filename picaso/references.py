@@ -367,7 +367,7 @@ def create_bib(bibdb, filename):
 # ---------------------------------------------------------------------------
 
 #display order of feature categories (the part of the label before "(")
-_CATEGORY_ORDER = ['Reflected light', 'Thermal emission', 'Transmission', 'Phase curves', 'Bond albedo',
+_CATEGORY_ORDER = ['Reflected light', 'Thermal emission', 'Transmission', 'Stellar heterogeneity', 'Phase curves', 'Bond albedo',
                    'Raman scattering', 'Opacity mixing', 'Climate', 'Disequilibrium chemistry',
                    'Chemical equilibrium', 'Chemistry', 'Clouds', 'P–T profile', 'Sonora grid']
 

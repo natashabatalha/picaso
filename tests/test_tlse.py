@@ -124,6 +124,26 @@ def test_star_resets_and_tlse_needs_a_grid_star(mini_opacity, tmp_path):
         case.tlse(mini_opacity, fhet=0.1, thet=3000)
 
 
+def test_tlse_is_cited_whenever_it_runs(mini_opacity):
+    key = 'picaso.justdoit.inputs.tlse'
+    case = transit_case(mini_opacity)
+    assert key not in case.inputs['references']
+    case.tlse(mini_opacity, fhet=0.0, thet=3000)  # no heterogeneity, but the function ran
+    assert case.inputs['references'][key]
+
+
+def test_output_xarray_round_trip_keeps_tlse(mini_opacity):
+    case = transit_case(mini_opacity)
+    case.tlse(mini_opacity, fhet=0.1, thet=3000)
+    df = case.spectrum(mini_opacity, calculation='transmission', full_output=True)
+    ds = jdi.output_xarray(df, case)
+
+    reloaded = jdi.input_xarray(ds, mini_opacity)
+    tlse = reloaded.inputs['star']['tlse']
+    assert (tlse['fhet'], tlse['thet'], tlse['tphot']) == (0.1, 3000, 4000)
+    np.testing.assert_allclose(depth(reloaded, mini_opacity), df['transit_depth'], rtol=1e-6)
+
+
 # =======================================
 # BENCHMARK: Rackham et al. 2018 Figure 6
 # =======================================
