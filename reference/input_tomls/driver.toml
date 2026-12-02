@@ -40,6 +40,7 @@ radius= {value=1.0, unit='Rsun'}
 semi_major= {value=200.0, unit='AU'}
 type='grid' #'grid' or 'userfile'
 type_options=['grid', 'userfile']
+heterogeneity=false # true: unocculted spots/faculae change the transit depth (TLSE, Rackham+2018). transit_depth and type='grid' only, see [star.tlse]
 
 [star.grid]
 logg  = 4.0
@@ -52,6 +53,11 @@ database_options=['phoenix', 'ck04models']
 filename = '' # simple two column format no header column1=wavelength, column2=flux
 w_unit = '' 
 f_unit = '' 
+
+[star.tlse] # only used if star.heterogeneity=true. fhet=0 (or thet=tphot) means no heterogeneity
+fhet  = 0.0    # fraction of the visible stellar disk covered by the heterogeneity (0-1)
+thet  = 5400.0 # K, temperature of the heterogeneity: below tphot for spots, above for faculae
+tphot = 5400.0 # K, temperature of the photosphere (usually star.grid.teff). logg, feh and database come from [star.grid]
 
 [temperature]
 profile = 'isothermal' 
@@ -282,6 +288,11 @@ log=false
 #[retrieval.object.vrot]
 #prior="uniform"
 #uniform_kwargs={min=0, max=100}
+#log=false
+
+#[retrieval.star.tlse.fhet] # stellar heterogeneity (needs star.heterogeneity=true); also star.tlse.thet, star.tlse.tphot
+#prior="uniform"
+#uniform_kwargs={min=0.0, max=0.5}
 #log=false
 
 [retrieval.chemistry.free.H2O.vmr_switch]

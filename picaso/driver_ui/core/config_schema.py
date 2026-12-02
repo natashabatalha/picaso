@@ -183,6 +183,7 @@ class FileInput(Field):
 @dataclass
 class Section(Field):
     children: list = field(default_factory=list)
+    reveal: bool = field(default=False, kw_only=True)  # opened by the checkbox above it: indented, slides open
     kind = "section"
 
 

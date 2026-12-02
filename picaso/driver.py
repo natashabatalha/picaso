@@ -164,6 +164,7 @@ def run(driver_file=None,driver_dict=None,return_class=False):
 def references(driver_file=None, driver_dict=None):
     """
     Get the DOI references for the pt_/chem_/cloud_ parameterizations
+    (and stellar heterogeneity, if star.heterogeneity is on)
     selected in a driver file, without running any calculation.
 
     This statically reads the [temperature], [chemistry], and [clouds]
@@ -183,7 +184,8 @@ def references(driver_file=None, driver_dict=None):
     Returns
     -------
     dict
-        {'temperature': {func_name: [doi,...]}, 'chemistry': {func_name: [doi,...]}, 'clouds': {func_name: [doi,...]}}
+        {'temperature': {func_name: [doi,...]}, 'chemistry': {func_name: [doi,...]}, 'clouds': {func_name: [doi,...]},
+         'star': {func_name: [doi,...]}} ('star' is only filled when star.heterogeneity is on)
         Function names mapped to DOI lists per section (toml-serializable, e.g. via toml.dump)
     """
     if isinstance(driver_file,str):
@@ -194,7 +196,7 @@ def references(driver_file=None, driver_dict=None):
     else:
         raise Exception('Could not interpret either driver file or dictionary input')
 
-    dois = {'temperature':{}, 'chemistry':{}, 'clouds':{}}
+    dois = {'temperature':{}, 'chemistry':{}, 'clouds':{}, 'star':{}}
 
     #temperature: mirrors PT_handler's dispatch. userfile and sonora (sonora_bobcat is the
     #old name) don't call a pt_ prefixed Parameterize method, everything else does
@@ -224,6 +226,13 @@ def references(driver_file=None, driver_dict=None):
                 cites = list(get_citations(func_name))
                 if cites:
                     dois['clouds'][func_name] = cites
+
+    #star: unocculted stellar heterogeneity (transit light source effect), see setup_star
+    star_config = config.get('star', {})
+    if isinstance(star_config, dict) and star_config.get('heterogeneity', False) in (True, 'true', 'True'):
+        cites = list(get_citations('tlse'))
+        if cites:
+            dois['star']['tlse'] = cites
 
     return dois
 
@@ -1892,6 +1901,19 @@ def setup_star(config, picaso_class, opacity):
            w_unit=w_unit,
            f_unit=f_unit
            )
+
+    #unocculted stellar heterogeneity (transit light source effect, Rackham+2018). Off by default.
+    #only changes transit depths, and needs a stellar grid (see justdoit.inputs.tlse)
+    if config['star'].get('heterogeneity', False) in (True, 'true', 'True'):
+        if typestar == 'userfile':
+            raise Exception("star.heterogeneity=true needs star.type='grid': stellar heterogeneity "
+                            "uses stellar grid models, not a userfile")
+        tlse = config['star'].get('tlse', {})
+        blank_none = lambda value: None if value in ('', None) else value
+        picaso_class.tlse(opacity,
+                          fhet=blank_none(tlse.get('fhet')) or 0.0,
+                          thet=blank_none(tlse.get('thet')),
+                          tphot=blank_none(tlse.get('tphot')))
     return picaso_class
 
 def climate_opacity(config):

@@ -81,6 +81,16 @@ def is_irradiated(config):
     return config["observation_type"] != "thermal" or config.get("irradiated", False)
 
 
+def heterogeneity_allowed(config):
+    """Stellar heterogeneity (TLSE) only changes transit depths, and needs a stellar grid model (not a userfile)."""
+    transit = any(part in ("transit_depth", "transmission") for part in config["observation_type"].split("+"))
+    return transit and is_irradiated(config) and config.get("star", {}).get("type", "grid") == "grid"
+
+
+def heterogeneity_on(config):
+    return heterogeneity_allowed(config) and bool(config.get("star", {}).get("heterogeneity", False))
+
+
 def export_config(config, include_clouds=True, retrieval=None, prune=False):
     """
     The config as PICASO should receive it: options stripped, and sections the
@@ -102,6 +112,10 @@ def export_config(config, include_clouds=True, retrieval=None, prune=False):
     config["irradiated"] = is_irradiated(config)
     if not config["irradiated"]:
         config.pop("star", None)
+    elif not heterogeneity_on(config):
+        # no stellar heterogeneity: its parameters are not run, and are not free parameters
+        config["star"]["heterogeneity"] = False
+        config["star"].pop("tlse", None)
     if not include_clouds:
         config.pop("clouds", None)
     config.pop("retrieval", None)

@@ -220,4 +220,63 @@ ax.set_ylabel('Pressure (bar)')
 ax.set_xlabel('Wavelength ($\mu$m)')
 jpi.plt.colorbar(smap, label='Transmission CF')
 
+# %% [markdown]
+# ## Stellar Heterogeneities
+#
+# Starspots and faculae that are **not** crossed by the planet (unocculted) make the stellar disk outside the transit chord a different temperature from the chord itself. Because transit depths are measured relative to the whole disk, this imprints the stellar spectrum onto the transmission spectrum. This is the transit light source effect (TLSE) of [Rackham et al. 2018](https://doi.org/10.3847/1538-4357/aaa08c).
+#
+# PICASO uses a single heterogeneity component with three parameters, the same parameterization used to fit for stellar contamination in e.g. [Moran et al. 2023](https://doi.org/10.3847/2041-8213/accb9c):
+#
+# - `fhet`: the fraction of the visible stellar disk covered by the heterogeneity
+# - `thet`: the temperature of the heterogeneity (below `tphot` for spots, above for faculae)
+# - `tphot`: the temperature of the photosphere (defaults to the `temp` given to `star()`)
+#
+# The observed transit depth is the true transit depth times (Rackham et al. 2018 Eqn. 2)
+#
+# $$\epsilon_\lambda = \frac{1}{1 - f_{het}\left(1 - S_{het,\lambda}/S_{phot,\lambda}\right)}$$
+#
+# where $S_{het}$ and $S_{phot}$ are stellar grid spectra at `thet` and `tphot`. They use the metallicity, logg and database given to `star()`. Things to remember:
+#
+# - Call `tlse()` **after** `star()`. Calling `star()` again resets it to no heterogeneity.
+# - It only works with stellar grid models, not a user supplied stellar spectrum (`star(filename=)`).
+# - It only changes transit depths. Reflected light and thermal emission are unaffected.
+# - `fhet=0` (or `thet=tphot`) gives a spectrum with no heterogeneity.
+#
+# **Validation:** the PICASO test suite (`tests/test_tlse.py`) reproduces Figure 6 of Rackham et al. 2018, the spots-only contamination spectra of M0V and M5V stars. It uses their stellar parameters and spot covering fractions (Tables 1 and 3) and compares to values read from the figure at 0.5, 3, 4 and 5 µm. PICASO matches to within ~7% for M0V and ~18% for M5V. Their 0.3–5.5 µm averages (Table 2) are matched to within ~10%. The remaining differences come mostly from the stellar models: Rackham et al. used the PHOENIX-ACES grid, and PICASO uses the older PHOENIX grid in stsynphot.
+
+# %%
+case1.clouds_reset() #start from the cloud free case
+
+#no heterogeneity
+df_nohet = case1.spectrum(opa, calculation='transmission')
+wno, rprs2_nohet = jdi.mean_regrid(df_nohet['wavenumber'], df_nohet['transit_depth'], R=150)
+
+#10% of the disk covered by cool spots
+case1.tlse(opa, fhet=0.1, thet=3000, tphot=4000)
+df_spot = case1.spectrum(opa, calculation='transmission')
+wno, rprs2_spot = jdi.mean_regrid(df_spot['wavenumber'], df_spot['transit_depth'], R=150)
+
+#10% of the disk covered by hot faculae
+case1.tlse(opa, fhet=0.1, thet=4300, tphot=4000)
+df_fac = case1.spectrum(opa, calculation='transmission')
+wno, rprs2_fac = jdi.mean_regrid(df_fac['wavenumber'], df_fac['transit_depth'], R=150)
+
+jpi.show(jpi.spectrum([wno, wno, wno], [rprs2_nohet*1e6, rprs2_spot*1e6, rprs2_fac*1e6],
+                      legend=['No heterogeneity', 'Spots (fhet=0.1, thet=3000K)', 'Faculae (fhet=0.1, thet=4300K)'],
+                      plot_width=600))
+
+# %% [markdown]
+# The contamination factor $\epsilon_\lambda$ is stored in `inputs['star']['tlse']` so you can look at it directly. Here it is for the faculae case above.
+
+# %%
+tlse = case1.inputs['star']['tlse']
+wno_eps, epsilon = jdi.mean_regrid(tlse['wno'], tlse['epsilon'], R=150)
+jpi.show(jpi.spectrum(wno_eps, epsilon, plot_width=600, y_axis_label='Contamination factor epsilon'))
+
+#go back to no heterogeneity
+case1.tlse(opa, fhet=0)
+
+# %% [markdown]
+# To retrieve on these parameters with the driver, set `heterogeneity=true` in the `[star]` section of your driver toml. Then fill in `[star.tlse]`, and add priors under `[retrieval.star.tlse.fhet]`, `[retrieval.star.tlse.thet]` and `[retrieval.star.tlse.tphot]`.
+
 # %%

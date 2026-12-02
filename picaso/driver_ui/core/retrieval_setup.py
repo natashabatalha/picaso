@@ -16,6 +16,11 @@ SYSTEMATICS_LABELS = {"err_inf": "Add error inflation term", "offset": "Add inst
 PRIOR_TYPES = ["uniform", "gaussian"]
 SAMPLER_CODES = ["dynesty", "ultranest", "nautilus"]
 _NOT_FREE = {"nlevel"}
+# priors for parameters whose +/-25% default does not work (e.g. a nominal value of 0),
+# used when the config has no prior of its own
+DEFAULT_PRIORS = {
+    "star.tlse.fhet": {"prior": "uniform", "uniform_kwargs": {"min": 0.0, "max": 0.5}, "log": False},
+}
 
 
 def data_name(filename):
@@ -52,9 +57,10 @@ def find_prior(priors, key):
     trailing ".value", and generic cloud names ("clouds.slab-grey.ptop").
     Systematics without a prior for their data file use the first example of
     their kind (driver.toml has e.g. retrieval.err_inf.filename_example).
+    Falls back to DEFAULT_PRIORS.
     """
     if not priors:
-        return None
+        return DEFAULT_PRIORS.get(key)
     candidates = [key, re.sub(r"clouds\.cloud\d+\.", "clouds.", key)]
     candidates += [c[: -len(".value")] for c in candidates if c.endswith(".value")]
     for candidate in candidates:
@@ -68,7 +74,7 @@ def find_prior(priors, key):
     kind = key.split(".")[0]
     if kind in SYSTEMATICS:
         return next((p for p in priors.get(kind, {}).values() if _is_prior(p)), None)
-    return None
+    return DEFAULT_PRIORS.get(key)
 
 
 def _is_prior(node):
