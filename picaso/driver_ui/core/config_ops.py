@@ -193,15 +193,45 @@ def clean_dictionary(data, suffix="_options"):
     return data
 
 
-def format_references(references):
-    """Formats driver.references() output ({section: {func_name: [doi, ...]}}) as a plain-text file."""
-    section_titles = {"temperature": "Temperature Profile", "chemistry": "Chemistry", "clouds": "Clouds"}
+def format_references(references, always_cite=()):
+    """Formats driver.references() output ({section: {func_name: [doi, ...]}}) as a plain-text file.
+
+    always_cite : list of (version, doi), the PICASO papers cited for every model
+    (references.always_cite_references), listed first."""
+    section_titles = {"spectrum": "Radiative Transfer", "climate": "Climate", "temperature": "Temperature Profile",
+                      "chemistry": "Chemistry", "clouds": "Clouds"}
     lines = ["PICASO References", "=================="]
+    if always_cite:
+        lines += ["", "PICASO (cite for every model)"] + [f"  {version}: https://doi.org/{doi}" for version, doi in always_cite]
+    methods = []
     for section, funcs in references.items():
         if funcs:
-            lines += ["", section_titles.get(section, section.capitalize())]
+            methods += ["", section_titles.get(section, section.capitalize())]
             for func, dois in funcs.items():
-                lines += [f"  {func}: " + ", ".join(f"https://doi.org/{doi}" for doi in dois)]
-    if len(lines) == 2:
-        lines += ["", "No citations found for the selected parameterizations."]
-    return "\n".join(lines)
+                methods += [f"  {func.removeprefix('picaso.')}: " + ", ".join(f"https://doi.org/{doi}" for doi in dois)]
+    if not methods:
+        methods = ["", "No citations found for the selected parameterizations."]
+    return "\n".join(lines + methods)
+
+
+def references_txt(config):
+    """references.txt for a driver or climate config: the PICASO papers, then each selected parameterization."""
+    import picaso.driver as go
+    from picaso.references import always_cite_references
+    always = [(r["function"], r["doi"]) for r in always_cite_references()]
+    return format_references(go.references(driver_dict=config), always_cite=always)
+
+
+def references_bib(config):
+    """references.bib for a driver or climate config: every paper in references_txt once.
+    DOIs that are not in this PICASO reference data are added as comments with their doi.org links."""
+    import tempfile
+    import picaso.driver as go
+    with tempfile.TemporaryDirectory() as tmp:
+        path = os.path.join(tmp, "references.bib")
+        missing = go.display_references(driver_dict=config).to_bib(path)
+        with open(path) as f:
+            text = f.read()
+    if missing:
+        text += "\n" + "".join(f"% not in the PICASO reference data: https://doi.org/{doi}\n" for doi in missing)
+    return text

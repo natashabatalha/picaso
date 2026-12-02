@@ -274,3 +274,5 @@ def test_climate_run_records_its_references(runs):
     assert 'picaso.justdoit.inputs.climate' in case.inputs['references']
     rows = jdi.display_references(case).rows
     assert ('Climate', 'Mukherjee et al. 2023') in {(r['feature'], r['paper']) for r in rows}
+    #climate uses the Toon thermal level fluxes
+    assert ('Thermal emission', 'Marley & McKay 1999') in {(r['feature'], r['paper']) for r in rows}

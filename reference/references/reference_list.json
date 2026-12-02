@@ -107,31 +107,19 @@
             "Allard2019"
         ]
     },
-    "methods": {
-        "radiative transfer": "toon1989rapid",
-        "original code": [
-            "mckay1989thermal",
-            "marley1999thermal",
-            "fortney2005comp",
-            "cahoy2010exoplanet"
-        ]
-    },
-    "current": {
-        "1d spectroscopy": "batalha19",
-        "retrievals": "mukherjee20",
-        "3d spectroscopy": "Adams2022ApJ",
-        "phase curves": "Robbins2022ApJ",
-        "climate chemeq": "mukherjee22",
-        "climate diseq": "Mukherjee2024",
-        "virga clouds": "Batalha2026virga",
-        "grid search": "JWSTERS_FirstLook"
+    "always_cite": {
+        "_comment": "Cited for every PICASO model, one paper per integer version of the code (there was no PICASO 2). {version: DOI}. Keys starting with _ are not versions.",
+        "PICASO 1": "10.3847/1538-4357/ab1b51",
+        "PICASO 3": "10.3847/1538-4357/ac9f48",
+        "PICASO 4": "10.3847/1538-4357/ae47ff"
     },
     "specific_functions": {
         "_comment": "@cite DOIs, vetted. {qualified function name: {paper: DOI}}. Every @cite in picaso must be listed here with the same DOIs (tests/test_references.py). Keys starting with _ are not functions.",
-        "picaso.fluxes.get_reflected_1d": {"Toon et al. 1989": "10.1029/JD094iD13p16287", "Batalha et al. 2019": "10.3847/1538-4357/ab1b51"},
-        "picaso.fluxes.get_thermal_1d": {"Toon et al. 1989": "10.1029/JD094iD13p16287", "Batalha et al. 2019": "10.3847/1538-4357/ab1b51"},
-        "picaso.fluxes_noalloc.get_reflected_1d": {"Toon et al. 1989": "10.1029/JD094iD13p16287", "Batalha et al. 2019": "10.3847/1538-4357/ab1b51"},
-        "picaso.fluxes_noalloc.get_reflected_1d_w": {"Toon et al. 1989": "10.1029/JD094iD13p16287", "Batalha et al. 2019": "10.3847/1538-4357/ab1b51"},
+        "picaso.fluxes.get_reflected_1d": {"Toon et al. 1989": "10.1029/JD094iD13p16287", "Batalha et al. 2019": "10.3847/1538-4357/ab1b51", "McKay et al. 1989": "10.1016/0019-1035(89)90160-7"},
+        "picaso.fluxes.get_thermal_1d": {"Toon et al. 1989": "10.1029/JD094iD13p16287", "Batalha et al. 2019": "10.3847/1538-4357/ab1b51", "Marley & McKay 1999": "10.1006/icar.1998.6071"},
+        "picaso.fluxes_noalloc.get_reflected_1d": {"Toon et al. 1989": "10.1029/JD094iD13p16287", "Batalha et al. 2019": "10.3847/1538-4357/ab1b51", "McKay et al. 1989": "10.1016/0019-1035(89)90160-7"},
+        "picaso.fluxes_noalloc.get_reflected_1d_w": {"Toon et al. 1989": "10.1029/JD094iD13p16287", "Batalha et al. 2019": "10.3847/1538-4357/ab1b51", "McKay et al. 1989": "10.1016/0019-1035(89)90160-7"},
+        "picaso.disco.compress_disco": {"Cahoy et al. 2010": "10.1088/0004-637X/724/1/189"},
         "picaso.fluxes.get_transit_1d": {"Brown 2001": "10.1086/320950"},
         "picaso.fluxes.get_reflected_SH": {"Rooney et al. 2023 (SH I, reflected)": "10.3847/1538-4357/acca79"},
         "picaso.fluxes.get_thermal_SH": {"Rooney et al. 2024 (SH II, thermal)": "10.3847/1538-4357/ad05c5"},

@@ -198,6 +198,7 @@ def get_phase_quadrature(n_phase=12):
     weights = 2.0 * legendre_weights[::-1]
     return phases, weights
 
+@cite('10.1088/0004-637X/724/1/189', feature='Reflected light (disk integration)')
 @jit(nopython=True, cache=True)
 def compress_disco( nwno, cos_theta, xint_at_top, gweight, tweight,F0PI): 
     """

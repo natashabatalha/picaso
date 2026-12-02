@@ -121,7 +121,7 @@ Design rule: keep it zero overhead. `@cite` only adds metadata. Which references
 - Workflow for new citations: add `@cite(...)` **and** a `specific_functions` line in the same PR; the test fails if only one is done. `specific_functions` is retired once Step 3 gives every DOI a bib entry (the bib then supplies the paper names)
 - [x] Second round after vetting: `justplotit.Analyzer.thermal_contribution` (Lothringer 2018), `driver.retrieve` (Mukherjee et al. 2021, was `current["retrievals"]`), `analyze.GridFitter` (JWST-TEC ERS 2023, was `current["grid search"]`); published DOIs for Nimbus (`10.3847/1538-4357/ae5101`) and the Wogan et al. 2025 CO2 fix (`10.3847/2515-5172/add407`)
 - [x] All `pt_`/`chem_`/`cloud_` parameterizations added to `specific_functions` (56 entries), so the list is complete and the test has no exemptions
-- [x] Every paper in `current` is now carried by an `@cite` (`test_current_references_are_covered_by_cite`), so `current` can be retired once Step 5 builds method citations from the registry
+- [x] Every paper in `current` is now carried by an `@cite` (`test_current_references_are_covered_by_cite`), which let Step 5 retire `current`
 - [x] Bib fixes: `Mukherjee2024`, `mukherjee22`, `JWSTERS_FirstLook` updated from arXiv to the published versions; new `Batalha2026virga` entry; `current["virga clouds"]` now points to it
 - [x] Nimbus tutorial: arXiv link replaced with the DOI, "How to cite" note added
 - [ ] Not yet cited, decide: `slab_decay`, `get_particle_dist`, `chem_xarray_grid`, `pt_xarray_grid`, `rayleigh.py` (Hohm 1993). `methods` (Toon 1989 + the original-code papers) stays as the "always cite" list; it is not tied to functions
@@ -132,7 +132,7 @@ Design rule: keep it zero overhead. `@cite` only adds metadata. Which references
 - [x] `References.doi_index`, `bib_key(doi)` and `get_dois(dois)` → (`Library`, missing DOIs). All bib data stays in `reference/references/references.bib`; DOIs missing from older refdata come back in `missing` instead of raising, so callers can print them as https://doi.org/ links
 - [x] Tests: every `@cite` DOI resolves to a bib entry, bib DOIs and keys are unique (`tests/test_references.py`)
 - [ ] Not checked: compiling the new entries with BibTeX + AASTeX (no LaTeX on the machine used). `\psj` and `\nat` need AASTeX 6.3+
-- [ ] PICASO v5 paper: once it has a DOI, add `@cite` to `driver.retrieve` (and other v5 features), its bib entry, and remove `retrievals` from `PENDING_CURRENT` in `tests/test_references.py`. `driver.retrieve` no longer cites Mukherjee et al. 2021
+- [ ] PICASO v5 paper: once it has a DOI, add `@cite` to `driver.retrieve` (and other v5 features), its bib entry, `driver.retrieve` no longer cites Mukherjee et al. 2021
 - New reference data (`references.bib`, `reference_list.json`) ships with the v5 refdata release (Phase E)
 
 **Step 4: "which references apply to my run"**
@@ -155,19 +155,22 @@ Agreed design: `@cite` holds the DOIs (and now a `feature` label); a run only re
 - [x] `opacity_ids` / `get_opa`: H + e- now adds `H-ff` → Bell & Berrington 1987 (the source of `get_hminusff`); before, it overwrote `H-bf`, so John 1988 (H- bound-free) was dropped. The bibtexparser-1 snapshot's "many" case updated, with a note in its `_about`
 
 **Step 5: `References` API**
-- [ ] `References.get_methods(dois_or_funcs)` → LaTeX + `Library`
-- [ ] `References.get_all(full_output=None, bundle=None, driver_file=None)` → combined methods + opacities: one `.bib`, the LaTeX opacity table, and a short "PICASO v5 (refs) using …" paragraph
-- [ ] Replace the hard-coded `methods`/`current` keys in `reference_list.json` with `@cite` on the core functions. Keep reading them for one release, with a deprecation note in `migration_v5.md`.
+- [x] `reference_list.json["always_cite"]` ({version: DOI}): the papers cited for every model, one per integer version (PICASO 1 Batalha+2019, PICASO 3 Mukherjee+2023, PICASO 4 Mang+2026; there was no PICASO 2). `references.always_cite_references`; `method_references(..., always_cite=True)` puts them first as a 'PICASO' section, so `output_xarray`, `display_references` (in `show='methods'`) and `driver.display_references` all show them. Older refdata without the key gives no PICASO rows
+- [x] `methods` and `current` removed from `reference_list.json` (nothing in the code read them; noted in `migration_v5.md`). Replaced the `current` coverage test with `test_always_cite_is_one_paper_per_integer_picaso_version`. "Original code" papers: McKay et al. 1989 added to the 1D reflected solvers, Marley & McKay 1999 to `get_thermal_1d`, Cahoy et al. 2010 to `disco.compress_disco` (feature 'Reflected light (disk integration)', recorded for every reflected-light run); Fortney 2005 dropped for now
+- [x] `ReferenceTable.to_latex()` (methods table + opacity table, `\citet` with the `to_bib` keys, doi.org links for papers missing from the bib) and `ReferenceTable.acknowledgement()` (a methods-section paragraph with the PICASO version), in place of `References.get_all`
+- `References.get_methods`: dropped, `ReferenceTable` covers it
+- [ ] PICASO v5 paper: add it to `always_cite` as "PICASO 5" too
 
 **Step 6: update `docs/notebooks/References.py`**
-- [ ] Sections: (1) what `@cite` is, with `all_citations()` shown as a table; (2) references for a Python run (`inputs.references()` / `get_all(full_output=...)`); (3) references for a driver TOML (`driver.references`); (4) writing one combined `.bib` + LaTeX; (5) how to cite a new function as a contributor. Keep the existing opacity examples.
-- [ ] Make sure it runs in the notebook tests
+- [x] Rewritten in Step 4; now also explains the PICASO table and shows `to_latex` / `acknowledgement`. Runs as a script with no errors
+- [ ] Check it in the docs build (notebook execution)
 
 **Step 7: tests, docs, app**
-- [ ] Tests: registry keys are unique, the short-name lookup works, DOI → bib resolution works, `driver.references` on the example TOMLs, `inputs.references` for reflected/thermal/transmission/climate bundles, `format_references`
-- [ ] `docs/contribution.rst`: "add `@cite` to any new method"
-- [ ] Optional: a Sphinx autodoc hook that renders `.dois` as a "References" section in the API docs
-- [ ] App: the spectrum `references.txt` uses `get_all` (with a `.bib` download). Add the same to the climate and retrieval pages.
+- [x] Tests: `driver.references` / `display_references` on `driver.toml` and `climate.toml`, `format_references` with the PICASO section, app downloads, `to_latex` / `acknowledgement`, `always_cite` (`tests/test_references.py`)
+- [x] `docs/contribution.rst`: "Citing the papers behind your code" (`@cite`, `specific_functions`, bib entry, record line)
+- [x] App: spectrum & retrieval page and climate page both have "Download references" (`references.txt`, PICASO papers first) and "Download .bib" (`config_ops.references_txt` / `references_bib`; DOIs missing from the refdata are added as comments)
+- [x] `driver.references` now covers everything a config runs: a 'spectrum' section (the RT functions for `observation_type`, with the default `approx` settings the driver uses, via `references._spectrum_functions`) or a 'climate' section (`inputs.climate`, Toon thermal/reflected level fluxes, on-the-fly mixing), climate chemistry (`chemeq_visscher_2121` / `chemeq_on_the_fly`) and `cloudy=true` → `inputs.virga`. Python climate runs now also record `get_thermal_1d` (and `get_reflected_1d` when rfacv>0)
+- [ ] Optional: a Sphinx hook that renders each function's `.dois` as a "References" section in the API docs
 
 ---
 

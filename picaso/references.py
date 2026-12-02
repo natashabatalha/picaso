@@ -366,6 +366,9 @@ def create_bib(bibdb, filename):
 # References for a run: which cited functions it used, shown as a table
 # ---------------------------------------------------------------------------
 
+#first words of feature labels that stay capitalised mid-sentence (ReferenceTable.acknowledgement)
+_PROPER_NAMES = {'Raman', 'Sonora'}
+
 #display order of feature categories (the part of the label before "(")
 _CATEGORY_ORDER = ['Reflected light', 'Thermal emission', 'Transmission', 'Stellar heterogeneity', 'Phase curves', 'Bond albedo',
                    'Raman scattering', 'Opacity mixing', 'Climate', 'Disequilibrium chemistry',
@@ -386,6 +389,9 @@ def _spectrum_functions(dimension, calculation, rt_method, raman, opacity_method
             funcs.append('picaso.fluxes.get_thermal_SH' if rt_method == 'SH' else 'picaso.fluxes.get_thermal_1d')
         if 'transmission' in calculation:
             funcs.append('picaso.fluxes.get_transit_1d')
+    #reflected light is integrated over the visible disk (1d and 3d) with compress_disco
+    if 'reflected' in calculation:
+        funcs.append('picaso.disco.compress_disco')
     #raman=0 uses the Oklopcic et al. 2016 cross sections (compute_raman); 1 is the Pollack et al. 1986
     #approximation (raman_pollack); anything else turns Raman scattering off
     if 'reflected' in calculation and str(raman) == '0':
@@ -472,7 +478,36 @@ def _display_name(func):
     return '.'.join(parts[-2:]) if len(parts) > 3 else '.'.join(parts[1:])
 
 
-def method_references(record, refs=None):
+def always_cite_references(refs=None):
+    """
+    Table rows for the papers cited for every PICASO model: one per integer version of
+    the code, from reference_list.json["always_cite"] (empty for older reference data
+    that does not have it).
+
+    Parameters
+    ----------
+    refs : References
+        Optional, reuse an already loaded References (reads references.bib)
+
+    Returns
+    -------
+    list of dict
+        rows with section ('PICASO'), feature, function (the version, e.g. 'PICASO 1'), paper, doi, key
+    """
+    refs = refs if refs is not None else _load_references()
+    if refs is None:
+        return []
+    rows = []
+    for version, doi in refs.reflist.get('always_cite', {}).items():
+        if version.startswith('_'):
+            continue
+        key = refs.bib_key(doi)
+        rows.append(dict(section='PICASO', feature='PICASO', function=version,
+                         paper=paper_label(refs.bib_dict[key]) if key else doi, doi=doi, key=key))
+    return rows
+
+
+def method_references(record, refs=None, always_cite=True):
     """
     Table rows for the cited functions a run used.
 
@@ -485,6 +520,9 @@ def method_references(record, refs=None):
         `case.inputs['references']`, or a list of qualified function names
     refs : References
         Optional, reuse an already loaded References (reads references.bib)
+    always_cite : bool
+        Default True: start with the PICASO papers cited for every model
+        (see `always_cite_references`)
 
     Returns
     -------
@@ -512,7 +550,8 @@ def method_references(record, refs=None):
     first = {}
     for i, r in enumerate(rows):
         first.setdefault(category(r), i)
-    return sorted(rows, key=lambda r: (order.get(category(r), len(order)), first[category(r)]))
+    rows = sorted(rows, key=lambda r: (order.get(category(r), len(order)), first[category(r)]))
+    return (always_cite_references(refs) if always_cite else []) + rows
 
 
 def opacity_references(molecules, refs=None):
@@ -552,8 +591,11 @@ class ReferenceTable():
     rows : list of dict
         section ('Methods' or 'Opacities'), feature, function, paper, doi, key
     """
-    _COLUMNS = {'Methods': ('Feature', 'Function', 'Paper', 'DOI'),
+    _COLUMNS = {'PICASO': ('Version', 'Paper', 'DOI'),
+                'Methods': ('Feature', 'Function', 'Paper', 'DOI'),
                 'Opacities': ('Source', 'Paper', 'DOI')}
+    _TITLES = {'PICASO': 'PICASO (cite for every model)', 'Methods': 'Methods used in this model',
+               'Opacities': 'Opacity line lists'}
 
     def __init__(self, rows):
         self.rows = list(rows)
@@ -599,6 +641,80 @@ class ReferenceTable():
         create_bib(Library([refs.bib_dict[k] for k in keys]), filename)
         return list(dict.fromkeys(missing))
 
+    @staticmethod
+    def _cite_keys(rows):
+        """\\citet/\\citep argument for some rows: bib keys, or doi.org links for papers with no bib entry."""
+        keys = list(dict.fromkeys(r['key'] for r in rows if r['key']))
+        links = list(dict.fromkeys(r['doi'] for r in rows if not r['key'] and r['doi']))
+        return keys, links
+
+    def _groups(self, section, by):
+        """{row[by]: [rows]} for one section, in table order."""
+        out = {}
+        for r in self.rows:
+            if r['section'] == section:
+                out.setdefault(r[by], []).append(r)
+        return out
+
+    def to_latex(self):
+        """
+        LaTeX tables (AASTeX/natbib \\citet) of the methods and of the opacity line
+        lists in this table, using the bib keys written by `to_bib`. Papers that have
+        no bib entry are given as doi.org links.
+
+        Returns
+        -------
+        str
+        """
+        def cites(rows):
+            keys, links = self._cite_keys(rows)
+            return ', '.join(([f'\\citet{{{",".join(keys)}}}'] if keys else []) +
+                             [f'\\url{{https://doi.org/{d}}}' for d in links])
+        tables = []
+        for section, by, header, caption, label in [
+                ('Methods', 'feature', 'Feature', 'PICASO methods used in this work', 'tab:picaso_methods'),
+                ('Opacities', 'function', 'Source', 'Line lists used to make PICASO opacities', 'tab:opas')]:
+            groups = self._groups(section, by)
+            if not groups:
+                continue
+            body = ''.join(f'{name.replace("&", r"\&")} & {cites(rows)} \\\\\n' for name, rows in groups.items())
+            tables.append('\\begin{table*}\n\\centering\n\\begin{tabular}{l|l}\n'
+                          f'{header} & Reference \\\\\n\\hline\n{body}'
+                          f'\\end{{tabular}}\n\\caption{{{caption}}}\n\\label{{{label}}}\n\\end{{table*}}\n')
+        return '\n'.join(tables)
+
+    def acknowledgement(self):
+        """
+        A short LaTeX paragraph for a paper's methods section: the PICASO version and
+        papers, each method with its papers, and a pointer to the opacity table from
+        `to_latex` (label tab:opas). Edit it to fit your paper.
+
+        Returns
+        -------
+        str
+        """
+        from ._version import __version__
+        def citep(rows):
+            keys, links = self._cite_keys(rows)
+            return ' '.join(([f'\\citep{{{",".join(keys)}}}'] if keys else []) +
+                            [f'(\\url{{https://doi.org/{d}}})' for d in links])
+        def lower(name):
+            #'Reflected light' -> 'reflected light', but keep names and acronyms ('Raman', 'P–T')
+            if name.split(' ')[0] in _PROPER_NAMES or len(name) < 2 or not name[1].islower():
+                return name
+            return name[0].lower() + name[1:]
+        version = __version__.split('+')[0]
+        picaso = [r for r in self.rows if r['section'] == 'PICASO']
+        text = f'We computed our models with PICASO v{version}' + (f' {citep(picaso)}' if picaso else '') + '.'
+        methods = self._groups('Methods', 'feature')
+        if methods:
+            parts = [f'{lower(name)} {citep(rows)}' for name, rows in methods.items()]
+            text += ' We used the following methods: ' + (', '.join(parts[:-1]) + ', and ' + parts[-1]
+                                                          if len(parts) > 2 else ' and '.join(parts)) + '.'
+        if self._groups('Opacities', 'function'):
+            text += ' The opacity line lists are listed in Table~\\ref{tab:opas}.'
+        return text
+
     def _sections(self):
         out = {}
         for r in self.rows:
@@ -619,7 +735,7 @@ class ReferenceTable():
             header = list(self._COLUMNS[section])
             widths = [max(len(str(x)) for x in col) for col in zip(header, *table)]
             fmt = lambda row: '  '.join(f'{str(v):<{w}}' for v, w in zip(row, widths)).rstrip()
-            title = {'Methods': 'Methods used in this model', 'Opacities': 'Opacity line lists'}[section]
+            title = self._TITLES[section]
             lines += [title, fmt(header), fmt(['-' * w for w in widths])] + [fmt(row) for row in table] + ['']
         return '\n'.join(lines).rstrip()
 
@@ -630,7 +746,7 @@ class ReferenceTable():
         style = ('border-collapse:collapse;margin:0.5em 0;text-align:left;')
         cell = 'padding:2px 12px 2px 0;text-align:left;vertical-align:top;'
         out = []
-        titles = {'Methods': 'Methods used in this model', 'Opacities': 'Opacity line lists'}
+        titles = self._TITLES
         for section, rows in self._sections().items():
             cols = self._COLUMNS[section]
             out.append(f'<p style="margin:0.8em 0 0.2em 0"><b>{titles[section]}</b></p><table style="{style}"><thead><tr>'

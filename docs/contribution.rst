@@ -61,6 +61,27 @@ We generally follow `PEP 8 <https://www.python.org/dev/peps/pep-0008/#descriptiv
 	gama  = (g1-lamda)/g2							  #eqn 22
 
 
+Citing the papers behind your code
+----------------------------------
+
+PICASO tells users which papers to cite for the model they ran (see the `references tutorial <https://natashabatalha.github.io/picaso/notebooks/References.html>`_). If you add a function that implements a published method, tag it with the ``@cite`` decorator so that it shows up there. ``@cite`` only records the DOIs; it does not wrap the function, so it costs nothing at run time. ``feature`` is the label shown in the reference tables, written as "Category (variant)". Put ``@cite`` above any other decorator (``@jit``, ``@staticmethod``).
+
+.. code-block:: python
+
+	from .references import cite
+
+	@cite('10.1051/0004-6361/200913396', feature='P–T profile (Guillot)')
+	def guillot_pt(self, ...):
+	    ...
+
+Then:
+
+1. Add the function and its DOIs to ``reference/references/reference_list.json`` under ``specific_functions``, e.g. ``"picaso.justdoit.inputs.guillot_pt": {"Guillot 2010": "10.1051/0004-6361/200913396"}``.
+2. Add a ``.bib`` entry for each new DOI to ``reference/references/references.bib``. Copy the BibTeX from `NASA ADS <https://ui.adsabs.harvard.edu/>`_ so it matches the other entries.
+3. If the function is a setup method on ``justdoit.inputs`` or ``parameterizations.Parameterize`` (like ``virga`` or ``guillot_pt``), add the one line that records that it was used: ``self.inputs.setdefault('references', {})['picaso.justdoit.inputs.guillot_pt'] = True``.
+
+``tests/test_references.py`` checks all three, and that every ``@cite`` has a ``feature``.
+
 Github Workflow for Contributions
 ---------------------------------
 

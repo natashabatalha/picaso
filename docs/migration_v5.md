@@ -98,6 +98,7 @@ v4 could read the per-molecule correlated-k tables used by `opannection(method='
 - Each reference appears once in the returned library and in the `.bib` file that `create_bib` writes. Before, a reference shared by several molecules (e.g. the alkali line-shape papers) was written once per molecule.
 - Months are written as BibTeX macros (`month = oct`) instead of full names (`month = {October}`). BibTeX shows the same thing either way.
 - `get_opa` no longer fails for Li, Na, K, Rb or Cs (a typo in `reference_list.json` joined two IDs into one).
+- `reference_list.json` no longer has the `methods` and `current` lists. The papers for each method now come from the functions your model used (see the [references tutorial](https://natashabatalha.github.io/picaso/notebooks/References.html)), and the new `always_cite` list holds the PICASO papers to cite for every model (PICASO 1, 3 and 4). Code that read `References().reflist['methods']` or `['current']` gets a `KeyError`; use `justdoit.display_references` instead.
 
 ## The `bond_albedo` spectrum output is renamed `flux_weighted_geometric_albedo`
 

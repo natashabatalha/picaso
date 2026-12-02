@@ -15,15 +15,16 @@
 # %% [markdown]
 # # What do I reference?
 #
-# PICASO keeps track of the papers behind each part of your model, so you can see what to cite for the model you actually ran. There are two kinds of references:
+# PICASO keeps track of the papers behind each part of your model, so you can see what to cite for the model you actually ran. There are three kinds of references:
 #
-# 1. **Methods**: the papers behind the functions your model used, e.g. the radiative transfer for reflected light (Toon et al. 1989, Batalha et al. 2019) or the Virga cloud model (Batalha et al. 2026).
-# 2. **Opacities**: the line lists behind the molecules in your model, e.g. H2O from Polyansky et al. 2018.
+# 1. **PICASO**: the papers to cite for every PICASO model, one for each version of the code: PICASO 1 (Batalha et al. 2019), PICASO 3 (Mukherjee et al. 2023) and PICASO 4 (Mang et al. 2026).
+# 2. **Methods**: the papers behind the functions your model used, e.g. the radiative transfer for reflected light (Toon et al. 1989, Batalha et al. 2019) or the Virga cloud model (Batalha et al. 2026).
+# 3. **Opacities**: the line lists behind the molecules in your model, e.g. H2O from Polyansky et al. 2018.
 #
 # This notebook shows you how to:
 #
 # - see the references for a model you ran, as a table of feature → function → paper → DOI
-# - write them to a `.bib` file
+# - write them to a `.bib` file, and get LaTeX tables and a paragraph for your paper
 # - get the references saved with your model file
 # - get the references for a driver (TOML) run before running it
 # - look up the papers for any PICASO function
@@ -56,9 +57,9 @@ refs = jdi.display_references(ds)
 refs
 
 # %% [markdown]
-# The **Methods** table lists each feature of your model, the PICASO function that computed it, and the papers to cite for it. The **Opacity line lists** table lists the line lists for each molecule (and the collision-induced absorption pairs they imply).
+# The **PICASO** table lists the papers to cite for any PICASO model. The **Methods** table lists each feature of your model, the PICASO function that computed it, and the papers to cite for it. The **Opacity line lists** table lists the line lists for each molecule (and the collision-induced absorption pairs they imply).
 #
-# You can show one of the two tables at a time:
+# You can show the methods (with the PICASO papers) or the opacities on their own:
 
 # %%
 jdi.display_references(ds, show='methods')
@@ -82,6 +83,20 @@ refs.table.head()
 refs.dois[0:3]
 
 # %% [markdown]
+# ## LaTeX tables and a paragraph for your paper
+#
+# `to_latex` makes a table of the methods and a table of the opacity line lists, citing the same keys that `to_bib` writes:
+
+# %%
+print(refs.to_latex())
+
+# %% [markdown]
+# `acknowledgement` writes a short paragraph for the methods section of your paper, with the PICASO version you used. Edit it to fit your paper.
+
+# %%
+print(refs.acknowledgement())
+
+# %% [markdown]
 # ## References are saved with your model
 #
 # Because the references are in the xarray attributes, a saved model file keeps them. Anyone you share the file with can see what to cite.
@@ -103,7 +118,7 @@ jdi.display_references(case)
 # %% [markdown]
 # ## References for a driver run
 #
-# If you run PICASO from a driver TOML file (see the [driver tutorial](https://natashabatalha.github.io/picaso/notebooks/J_driver&retrievals/1_Driver_Tutorial.html)), you can see the papers for the temperature, chemistry and cloud parameterizations in it before running anything.
+# If you run PICASO from a driver TOML file (see the [driver tutorial](https://natashabatalha.github.io/picaso/notebooks/J_driver&retrievals/1_Driver_Tutorial.html)), you can see the papers for everything it will run (the radiative transfer or climate model, and the temperature, chemistry and cloud parameterizations) before running anything.
 
 # %%
 import picaso.driver as go
@@ -112,9 +127,9 @@ config['temperature']['profile'] = 'zj23'
 go.display_references(driver_dict=config)
 
 # %% [markdown]
-# ## A LaTeX table of opacities
+# ## A LaTeX table of opacities without running a model
 #
-# For your paper, `References.get_opa` makes a LaTeX table of the line lists for the molecules in your model, and the `.bib` entries for it.
+# `References.get_opa` makes the LaTeX table of line lists, and the `.bib` entries for it, from a model's `full_output` or from a list of molecules.
 
 # %%
 opa_refs = pref.References()

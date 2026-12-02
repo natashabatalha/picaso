@@ -10,7 +10,7 @@ from bokeh.layouts import row, column
 from bokeh.models import Div
 from bokeh.plotting import output_file, show
 from .parameterizations import Parameterize,cloud_averaging
-from .references import get_citations
+from .references import get_citations, _spectrum_functions
 
 import warnings
 import re
@@ -165,16 +165,17 @@ def run(driver_file=None,driver_dict=None,return_class=False):
 
 def references(driver_file=None, driver_dict=None):
     """
-    Get the DOI references for the pt_/chem_/cloud_ parameterizations
-    (and stellar heterogeneity, if star.heterogeneity is on)
-    selected in a driver file, without running any calculation.
+    Get the DOI references for everything a driver (or climate) config will run,
+    without running any calculation: the radiative transfer for the spectrum
+    (`observation_type`), or the climate model, plus the pt_/chem_/cloud_
+    parameterizations and stellar heterogeneity (if star.heterogeneity is on).
 
-    This statically reads the [temperature], [chemistry], and [clouds]
-    sections of the driver config -- the same sections `driver.run` uses to
-    pick which Parameterize method to call via getattr -- and looks up any
-    DOIs registered against those method names with the `@cite` decorator
-    in parameterizations.py. Parameterizations that have not been tagged
-    with a citation are silently skipped.
+    This statically reads the config the same way `driver.run` / `run_climate`
+    dispatch on it, and looks up the DOIs registered with the `@cite` decorator.
+    The driver does not call `inputs.approx`, so the spectrum uses its default
+    rt_method and Raman option. Functions without a citation are skipped.
+    The PICASO papers cited for every model are not included here
+    (see references.always_cite_references).
 
     Parameters
     ----------
@@ -186,9 +187,10 @@ def references(driver_file=None, driver_dict=None):
     Returns
     -------
     dict
-        {'temperature': {func_name: [doi,...]}, 'chemistry': {func_name: [doi,...]}, 'clouds': {func_name: [doi,...]},
-         'star': {func_name: [doi,...]}} ('star' is only filled when star.heterogeneity is on)
-        Function names mapped to DOI lists per section (toml-serializable, e.g. via toml.dump)
+        {'spectrum': {...}, 'climate': {...}, 'temperature': {...}, 'chemistry': {...}, 'clouds': {...}, 'star': {...}},
+        each {func_name: [doi,...]}. 'spectrum' is filled for calc_type spectrum/retrieval, 'climate'
+        for calc_type climate (both with qualified function names, e.g. 'picaso.fluxes.get_thermal_1d'),
+        'star' when star.heterogeneity is on. Toml-serializable, e.g. via toml.dump
     """
     if isinstance(driver_file,str):
         with open(driver_file, "rb") as f:
@@ -198,7 +200,34 @@ def references(driver_file=None, driver_dict=None):
     else:
         raise Exception('Could not interpret either driver file or dictionary input')
 
-    dois = {'temperature':{}, 'chemistry':{}, 'clouds':{}, 'star':{}}
+    dois = {'spectrum':{}, 'climate':{}, 'temperature':{}, 'chemistry':{}, 'clouds':{}, 'star':{}}
+
+    def add(section, func_name):
+        cites = list(get_citations(func_name))
+        if cites:
+            dois[section][func_name] = cites
+
+    calc_type = config.get('calc_type')
+    opacity_method = config.get('OpticalProperties', {}).get('opacity_method', '')
+    #spectrum: mirrors run/retrieve, which call picaso_class.spectrum(calculation=...) with the
+    #default approx() settings (the driver does not call approx)
+    if calc_type != 'climate' and config.get('observation_type'):
+        obs_type = config['observation_type']
+        calculation = OBSERVATION_CALC_MAP.get(obs_type, obs_type)
+        approx = inputs(calculation='planet').inputs['approx']
+        opacity_name = 'get_opacities_deq_onfly' if opacity_method == 'resortrebin' else ''
+        for func_name in _spectrum_functions('1d', calculation, approx['rt_method'],
+                                             approx['rt_params']['common']['raman'], opacity_name):
+            add('spectrum', func_name)
+
+    #climate: mirrors run_climate / inputs.climate, which records the same functions for Python runs
+    if calc_type == 'climate':
+        add('climate', 'picaso.justdoit.inputs.climate')
+        add('climate', 'picaso.fluxes.get_thermal_1d')
+        if config.get('irradiated', False) and config.get('climate', {}).get('rfacv', 0.0):
+            add('climate', 'picaso.fluxes.get_reflected_1d')
+        if opacity_method == 'resortrebin':
+            add('climate', 'picaso.optics.RetrieveCKs.mix_my_opacities_gasesfly')
 
     #temperature: mirrors PT_handler's dispatch. userfile and sonora (sonora_bobcat is the
     #old name) don't call a pt_ prefixed Parameterize method, everything else does
@@ -209,17 +238,27 @@ def references(driver_file=None, driver_dict=None):
         if cites:
             dois['temperature'][func_name] = cites
 
-    #chemistry: mirrors setup_spectrum_class's dispatch
+    #chemistry: mirrors setup_climate_class's dispatch (atmosphere(chem_method=...)) for climate,
+    #and setup_spectrum_class's (a chem_ Parameterize method) otherwise
     chem_type = config.get('chemistry',{}).get('method','')
-    if chem_type and chem_type not in ('userfile', 'sonora'):
+    if calc_type == 'climate':
+        climate_chem = {'visscher': 'picaso.justdoit.inputs.chemeq_visscher_2121',
+                        'chemeq_on_the_fly': 'picaso.justdoit.inputs.chemeq_on_the_fly'}
+        if chem_type in climate_chem:
+            add('chemistry', climate_chem[chem_type])
+    elif chem_type and chem_type not in ('userfile', 'sonora'):
         func_name = f'chem_{chem_type}'
         cites = list(get_citations(func_name))
         if cites:
             dois['chemistry'][func_name] = cites
 
-    #clouds: mirrors setup_spectrum_class's dispatch, one cloud_ function per cloud layer
+    #clouds: climate runs virga when cloudy=true (setup_climate_class); spectra
+    #mirror setup_spectrum_class's dispatch, one cloud_ function per cloud layer
     cloud_config = config.get('clouds',None)
-    if isinstance(cloud_config, dict):
+    if calc_type == 'climate':
+        if config.get('cloudy', False):
+            add('clouds', 'picaso.justdoit.inputs.virga')
+    elif isinstance(cloud_config, dict):
         cloud_names = [i.split('_type')[0] for i in cloud_config.keys() if 'type' in i]
         for icld in cloud_names:
             cld_type = cloud_config.get(f'{icld}_type')

@@ -18,7 +18,7 @@ from flask import Blueprint, Response, abort, current_app, redirect, render_temp
 import picaso.driver as go
 from picaso.references import get_citations
 from picaso.driver_ui.core import archive, clouds, free_chemistry, resources, runs
-from picaso.driver_ui.core.config_ops import format_references, heterogeneity_allowed, heterogeneity_on, is_irradiated
+from picaso.driver_ui.core.config_ops import references_bib, references_txt, heterogeneity_allowed, heterogeneity_on, is_irradiated
 from picaso.driver_ui.core.config_schema import (
     Bool, MultiChoice, Number, Section, Text, build_fields, find_field, replace_field)
 from picaso.driver_ui.core.plots import plotly_plot
@@ -478,8 +478,12 @@ def download_config():
 
 @bp.get("/download/references.txt")
 def download_references():
-    references = go.references(driver_dict=exported_config(current()))
-    return attachment(format_references(references), "references.txt", "text/plain")
+    return attachment(references_txt(exported_config(current())), "references.txt", "text/plain")
+
+
+@bp.get("/download/references.bib")
+def download_references_bib():
+    return attachment(references_bib(exported_config(current())), "references.bib", "application/x-bibtex")
 
 
 @bp.get("/download/picaso_spectrum.nc")

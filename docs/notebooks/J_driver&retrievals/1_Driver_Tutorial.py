@@ -378,7 +378,7 @@ for i in go.cloud_options:#running everything except userfile since the pressure
 # %% [markdown]
 # ## What should I cite?
 #
-# You can see the papers for the temperature, chemistry and cloud parameterizations in your config before running anything. `display_references` shows which paper goes with which part of the model, with a link to each DOI:
+# You can see the papers for everything your config will run (the radiative transfer for your `observation_type`, and the temperature, chemistry and cloud parameterizations) before running anything. `display_references` shows which paper goes with which part of the model, with a link to each DOI:
 # %%
 config = go.load_template_config()
 config['temperature']['profile']='zj23'

@@ -1137,7 +1137,8 @@ def display_references(model, show='all'):
           (also one read back from a saved file with xr.load_dataset)
         - or the inputs class you ran (case), for the methods it has used so far
     show : str
-        'all' (default), 'methods' or 'opacities'
+        'all' (default), 'methods' (the PICASO papers cited for every model, plus the
+        methods) or 'opacities'
 
     Returns
     -------
@@ -1166,7 +1167,7 @@ def display_references(model, show='all'):
     else:
         raise TypeError('model must be an xarray.Dataset from output_xarray or a justdoit.inputs class')
     if show != 'all':
-        rows = [r for r in rows if r['section'] == {'methods': 'Methods', 'opacities': 'Opacities'}[show]]
+        rows = [r for r in rows if r['section'] in {'methods': ('PICASO', 'Methods'), 'opacities': ('Opacities',)}[show]]
     return ReferenceTable(rows)
 
 def input_xarray(xr_usr, opacity,calculation='planet',approx_kwargs={}):
@@ -5891,6 +5892,10 @@ class inputs():
         if rfacv==0:compute_reflected=False
         else:compute_reflected=True
         compute_thermal = True #always true 
+        #climate uses the Toon level fluxes (climate.get_fluxes): thermal always, reflected when irradiated
+        self.inputs['references']['picaso.fluxes.get_thermal_1d'] = True
+        if compute_reflected:
+            self.inputs['references']['picaso.fluxes.get_reflected_1d'] = True
 
         all_profiles= []
         all_opd = []

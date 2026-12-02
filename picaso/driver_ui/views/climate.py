@@ -17,7 +17,8 @@ import picaso.driver as go
 from picaso.driver_ui import state
 from picaso.driver_ui.core import archive, climate
 from picaso.driver_ui.core.config_ops import (
-    climate_template_path, export_climate_config, merge_config, new_climate_config, resolve_climate_defaults)
+    climate_template_path, export_climate_config, merge_config, new_climate_config, references_bib,
+    references_txt, resolve_climate_defaults)
 from picaso.driver_ui.core.config_schema import Bool, Section, apply_form, build_fields, find_field
 from picaso.climate_log import ConvergenceHistory
 from picaso.driver_ui.core.plots import Plot, plotly_plot
@@ -477,6 +478,16 @@ def download_config():
     sess = state.current()
     BUILDER.touch(sess, "configuration")
     return attachment(toml.dumps(model_config(sess)), "climate.toml", "application/toml")
+
+
+@bp.get("/download/references.txt")
+def download_references():
+    return attachment(references_txt(model_config(state.current())), "references.txt", "text/plain")
+
+
+@bp.get("/download/references.bib")
+def download_references_bib():
+    return attachment(references_bib(model_config(state.current())), "references.bib", "application/x-bibtex")
 
 
 @bp.get("/download/picaso_climate.nc")

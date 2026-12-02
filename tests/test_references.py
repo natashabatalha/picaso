@@ -176,6 +176,66 @@ def test_format_references_lists_dois_not_function_names():
     assert 'https://doi.org/pt_guillot' not in text
     assert 'Chemistry' not in text
     assert 'No citations found' in format_references({'temperature': {}, 'chemistry': {}, 'clouds': {}})
+    text = format_references({'temperature': {}}, always_cite=[('PICASO 1', '10.3847/1538-4357/ab1b51')])
+    assert 'PICASO (cite for every model)\n  PICASO 1: https://doi.org/10.3847/1538-4357/ab1b51' in text
+    assert 'No citations found' in text
+
+
+@pytest.mark.parametrize('toml_name, expected', [
+    ('driver.toml', {'picaso.fluxes.get_thermal_1d', 'chem_visscher', 'cloud_hard_grey'}),
+    ('climate.toml', {'picaso.justdoit.inputs.climate', 'picaso.fluxes.get_thermal_1d'}),
+])
+def test_driver_references_on_the_example_tomls(toml_name, expected):
+    import os
+    from picaso import justdoit as jdi
+    import picaso.driver as go
+    driver_file = os.path.join(jdi.__refdata__, 'input_tomls', toml_name)
+    found = {func for section in go.references(driver_file=driver_file).values() for func in section}
+    assert found == expected
+    rows = go.display_references(driver_file=driver_file).rows
+    assert [r['function'] for r in rows if r['section'] == 'PICASO'] == ['PICASO 1', 'PICASO 3', 'PICASO 4']
+    assert {r['function'].split('.')[-1] for r in rows if r['section'] == 'Methods'} == {f.split('.')[-1] for f in expected}
+
+
+def test_driver_references_follow_the_config():
+    import os
+    import tomllib
+    from picaso import justdoit as jdi
+    import picaso.driver as go
+    with open(os.path.join(jdi.__refdata__, 'input_tomls', 'climate.toml'), 'rb') as f:
+        climate = tomllib.load(f)
+    climate.update(irradiated=True, cloudy=True)
+    climate['climate']['rfacv'] = 0.5
+    climate['chemistry']['method'] = 'visscher'
+    climate['OpticalProperties']['opacity_method'] = 'resortrebin'
+    refs = go.references(driver_dict=climate)
+    assert set(refs['climate']) == {'picaso.justdoit.inputs.climate', 'picaso.fluxes.get_thermal_1d',
+                                    'picaso.fluxes.get_reflected_1d', 'picaso.optics.RetrieveCKs.mix_my_opacities_gasesfly'}
+    assert list(refs['chemistry']) == ['picaso.justdoit.inputs.chemeq_visscher_2121']
+    assert list(refs['clouds']) == ['picaso.justdoit.inputs.virga']
+    assert refs['spectrum'] == {}
+
+    with open(os.path.join(jdi.__refdata__, 'input_tomls', 'driver.toml'), 'rb') as f:
+        driver = tomllib.load(f)
+    driver['observation_type'] = 'fpfs_reflected'
+    refs = go.references(driver_dict=driver)
+    assert list(refs['spectrum']) == ['picaso.fluxes_noalloc.get_reflected_1d', 'picaso.disco.compress_disco',
+                                      'picaso.optics.raman_pollack']
+    assert refs['climate'] == {}
+
+
+@pytest.mark.parametrize('page', ['spectrum', 'climate'])
+def test_app_reference_downloads(page):
+    from picaso import justdoit as jdi
+    from picaso.driver_ui.app import create_app
+    client = create_app(str(jdi.__refdata__)).test_client()
+    txt = client.get(f'/{page}/download/references.txt')
+    assert txt.status_code == 200
+    assert 'PICASO 1: https://doi.org/10.3847/1538-4357/ab1b51' in txt.get_data(as_text=True)
+    bib = client.get(f'/{page}/download/references.bib')
+    assert bib.status_code == 200
+    keys = {e.key for e in bibtexparser.parse_string(bib.get_data(as_text=True)).entries}
+    assert {'batalha19', 'mukherjee22', 'Mang2026'} <= keys
 
 
 # ---------------------------------------------------------------------------
@@ -210,24 +270,12 @@ def test_cite_decorators_are_all_vetted(refs):
     assert unvetted == [], f'@cite added without an entry in reference_list.json: {unvetted}'
 
 
-#`current` entries whose function citation is waiting on a paper without a DOI yet.
-#retrievals: driver.retrieve will cite the PICASO v5 paper (not Mukherjee et al. 2021)
-PENDING_CURRENT = {'retrievals'}
-
-
-def test_current_references_are_covered_by_cite(refs):
-    """Every paper in reference_list.json['current'] is carried by at least one @cite, so `current`
-    can be retired once References builds method citations from the registry."""
-    cited = {doi for dois in _registry().values() for doi in dois}
-    uncovered = {}
-    for label, ids in refs.reflist['current'].items():
-        if label in PENDING_CURRENT:
-            continue
-        for ID in ([ids] if isinstance(ids, str) else ids):
-            doi = refs.bib_dict[ID].fields_dict['doi'].value if 'doi' in refs.bib_dict[ID].fields_dict else None
-            if doi not in cited:
-                uncovered[label] = (ID, doi)
-    assert uncovered == {}, f'current entries with no @cite carrying their DOI: {uncovered}'
+def test_always_cite_is_one_paper_per_integer_picaso_version(refs):
+    """reference_list.json['always_cite'] replaces the old `methods`/`current` lists: {version: DOI}, each in the bib."""
+    assert 'current' not in refs.reflist and 'methods' not in refs.reflist
+    versions = {k: v for k, v in refs.reflist['always_cite'].items() if not k.startswith('_')}
+    assert list(versions) == ['PICASO 1', 'PICASO 3', 'PICASO 4']   # there was no PICASO 2
+    assert [refs.bib_key(doi) for doi in versions.values()] == ['batalha19', 'mukherjee22', 'Mang2026']
 
 
 # ---------------------------------------------------------------------------
@@ -300,11 +348,12 @@ def test_spectrum_record_maps_to_cited_functions():
                         names.update(pref.run_functions({f'spectrum|{dim}|{calc}|{rt}|{raman}|{opa}': True}))
     assert sorted(n for n in names if n not in registry) == []
     assert pref.run_functions({'spectrum|1d|reflected+thermal|SH|0|get_opacities': True}) == [
-        'picaso.fluxes.get_reflected_SH', 'picaso.fluxes.get_thermal_SH', 'picaso.optics.compute_raman']
+        'picaso.fluxes.get_reflected_SH', 'picaso.fluxes.get_thermal_SH', 'picaso.disco.compress_disco',
+        'picaso.optics.compute_raman']
     assert pref.run_functions({'spectrum|1d|reflected|toon|1|get_opacities': True}) == [
-        'picaso.fluxes_noalloc.get_reflected_1d', 'picaso.optics.raman_pollack']
+        'picaso.fluxes_noalloc.get_reflected_1d', 'picaso.disco.compress_disco', 'picaso.optics.raman_pollack']
     assert pref.run_functions({'spectrum|1d|reflected|toon|2|get_opacities': True}) == [
-        'picaso.fluxes_noalloc.get_reflected_1d']
+        'picaso.fluxes_noalloc.get_reflected_1d', 'picaso.disco.compress_disco']
     assert pref.run_functions({'spectrum|3d|transmission|toon|1|get_opacities_deq_onfly': True}) == [
         'picaso.fluxes.get_transit_3d', 'picaso.optics.RetrieveCKs.mix_my_opacities_gasesfly']
 
@@ -314,9 +363,9 @@ def test_method_references_dedupe_and_order(refs):
     record = {'picaso.parameterizations.Parameterize.cloud_virga': True,   # calls inputs.virga: same paper
               'picaso.justdoit.inputs.virga': True,
               'spectrum|1d|thermal|toon|1|get_opacities': True}
-    rows = pref.method_references(record, refs=refs)
+    rows = pref.method_references(record, refs=refs, always_cite=False)
     features = [r['feature'] for r in rows]
-    assert features == ['Thermal emission', 'Thermal emission', 'Clouds (Virga)']   # RT first, virga once
+    assert features == ['Thermal emission'] * 3 + ['Clouds (Virga)']   # RT first, virga once
     assert rows[0]['paper'] == 'Toon et al. 1989' and rows[0]['key'] == 'toon1989rapid'
     assert rows[-1]['function'] == 'Parameterize.cloud_virga'
 
@@ -350,8 +399,10 @@ def test_output_xarray_references_round_trip(mini_opacity, tmp_path):
     table = jdi.display_references(ds)
     methods = [r for r in table.rows if r['section'] == 'Methods']
     #default raman=1 is the Pollack et al. 1986 approximation
-    assert [r['feature'] for r in methods] == ['Reflected light', 'Reflected light', 'Raman scattering (Pollack approximation)']
-    assert [r['paper'] for r in methods] == ['Toon et al. 1989', 'Batalha et al. 2019', 'Pollack et al. 1986']
+    assert [r['feature'] for r in methods] == ['Reflected light'] * 3 + ['Reflected light (disk integration)',
+                                                                       'Raman scattering (Pollack approximation)']
+    assert [r['paper'] for r in methods] == ['Toon et al. 1989', 'Batalha et al. 2019', 'McKay et al. 1989',
+                                             'Cahoy et al. 2010', 'Pollack et al. 1986']
     assert any(r['section'] == 'Opacities' and r['function'] == 'H2O' for r in table.rows)
     assert 'href="https://doi.org/10.1029/JD094iD13p16287"' in table._repr_html_()
     assert list(table.table.columns) == ['Section', 'Feature', 'Function', 'Paper', 'DOI']
@@ -359,16 +410,29 @@ def test_output_xarray_references_round_trip(mini_opacity, tmp_path):
     #saved file carries its references
     back = jdi.display_references(xr.load_dataset(tmp_path / 'model.nc'))
     assert back.rows == table.rows
-    assert jdi.display_references(ds, show='methods').rows == methods
+    #the PICASO papers come first, and are part of show='methods'
+    picaso = [r for r in table.rows if r['section'] == 'PICASO']
+    assert table.rows[:3] == picaso and [r['function'] for r in picaso] == ['PICASO 1', 'PICASO 3', 'PICASO 4']
+    assert jdi.display_references(ds, show='methods').rows == picaso + methods
+    assert all(r['section'] == 'Opacities' for r in jdi.display_references(ds, show='opacities').rows)
 
     #.bib with each paper once
     missing = table.to_bib(str(tmp_path / 'refs.bib'))
     assert missing == []
     lib = bibtexparser.parse_file(str(tmp_path / 'refs.bib'))
-    assert {'toon1989rapid', 'batalha19'} <= {e.key for e in lib.entries}
+    assert {'toon1989rapid', 'batalha19', 'mukherjee22', 'Mang2026'} <= {e.key for e in lib.entries}
+
+    #LaTeX tables and paragraph use the same bib keys
+    latex = table.to_latex()
+    assert r'Reflected light & \citet{toon1989rapid,batalha19,mckay1989thermal} \\' in latex
+    assert r'\label{tab:picaso_methods}' in latex and r'\label{tab:opas}' in latex and 'H2O & \\citet{' in latex
+    text = table.acknowledgement()
+    assert text.startswith('We computed our models with PICASO v') and r'\citep{batalha19,mukherjee22,Mang2026}' in text
+    assert r'reflected light \citep{toon1989rapid,batalha19,mckay1989thermal}' in text and 'Raman scattering' in text
+    assert r'Table~\ref{tab:opas}' in text
 
     #without an xarray: the inputs class itself
-    assert [r['feature'] for r in jdi.display_references(case).rows] == [r['feature'] for r in methods]
+    assert [r['feature'] for r in jdi.display_references(case).rows] == [r['feature'] for r in picaso + methods]
 
 
 def test_display_references_needs_saved_references(mini_opacity):
