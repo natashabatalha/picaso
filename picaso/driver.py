@@ -167,7 +167,7 @@ def references(driver_file=None, driver_dict=None):
     """
     Get the DOI references for everything a driver (or climate) config will run,
     without running any calculation: the radiative transfer for the spectrum
-    (`observation_type`), or the climate model, plus the pt_/chem_/cloud_
+    (`observation_type`), or the climate model, plus the ``pt_``/``chem_``/``cloud_``
     parameterizations and stellar heterogeneity (if star.heterogeneity is on).
 
     This statically reads the config the same way `driver.run` / `run_climate`

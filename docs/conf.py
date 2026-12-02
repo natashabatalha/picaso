@@ -161,5 +161,16 @@ def _write_all_pages(app, env):
     # navigation never goes stale; notebooks are not re-executed (cached).
     return list(env.found_docs)
 
+_REFS = []
+
+def _add_citations(app, what, name, obj, options, lines):
+    # each function tagged with @cite gets a "Cite" list of its papers (DOI links),
+    # built from the decorator so the API docs match the reference tables
+    from picaso.references import docstring_citation_lines, _load_references
+    if not _REFS:
+        _REFS.append(_load_references())  # None without reference data: bare DOIs are shown
+    lines.extend(docstring_citation_lines(obj, _REFS[0]))
+
 def setup(app):
     app.connect('env-get-updated', _write_all_pages)
+    app.connect('autodoc-process-docstring', _add_citations)

@@ -442,3 +442,17 @@ def test_display_references_needs_saved_references(mini_opacity):
         jdi.display_references(xr.Dataset())
     with pytest.raises(ValueError):
         jdi.display_references(xr.Dataset(), show='bad')
+
+
+def test_docstring_citation_lines_for_the_api_docs(refs):
+    from picaso import fluxes, disco
+    lines = pref.docstring_citation_lines(fluxes.get_thermal_1d, refs)
+    assert lines[:5] == ['', '.. rubric:: Cite', '', '*Thermal emission*', '']
+    assert '- Toon et al. 1989: `10.1029/JD094iD13p16287 <https://doi.org/10.1029/JD094iD13p16287>`__' in lines
+    assert any(l.startswith('- Marley & McKay 1999: ') for l in lines)
+    #no reference data: bare DOIs; uncited objects and non-functions: nothing
+    assert '- 10.1088/0004-637X/724/1/189: `10.1088/0004-637X/724/1/189 <https://doi.org/10.1088/0004-637X/724/1/189>`__' \
+        in pref.docstring_citation_lines(disco.compress_disco)
+    assert pref.docstring_citation_lines(disco.compress_thermal, refs) == []
+    assert pref.docstring_citation_lines(disco, refs) == []
+    assert pref.docstring_citation_lines(42, refs) == []

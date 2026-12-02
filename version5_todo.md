@@ -170,7 +170,8 @@ Agreed design: `@cite` holds the DOIs (and now a `feature` label); a run only re
 - [x] `docs/contribution.rst`: "Citing the papers behind your code" (`@cite`, `specific_functions`, bib entry, record line)
 - [x] App: spectrum & retrieval page and climate page both have "Download references" (`references.txt`, PICASO papers first) and "Download .bib" (`config_ops.references_txt` / `references_bib`; DOIs missing from the refdata are added as comments)
 - [x] `driver.references` now covers everything a config runs: a 'spectrum' section (the RT functions for `observation_type`, with the default `approx` settings the driver uses, via `references._spectrum_functions`) or a 'climate' section (`inputs.climate`, Toon thermal/reflected level fluxes, on-the-fly mixing), climate chemistry (`chemeq_visscher_2121` / `chemeq_on_the_fly`) and `cloudy=true` → `inputs.virga`. Python climate runs now also record `get_thermal_1d` (and `get_reflected_1d` when rfacv>0)
-- [ ] Optional: a Sphinx hook that renders each function's `.dois` as a "References" section in the API docs
+- [x] Sphinx hook (`docs/conf.py`, `autodoc-process-docstring` → `references.docstring_citation_lines`): every `@cite` function's API entry ends with a "Cite" list (feature, paper names, DOI links). `docs/picaso.rst` now also documents `analyze`, `climate`, `deq_chem`, `driver`, `fluxes_noalloc`, `references`, `sonora`
+- [ ] Docstring rst warnings in the API docs (existing docstrings, e.g. `climate.find_strat`, `driver.log_likelihood`, `fluxes.chapman`, `sonora.read_sonora_spectrum`); not blocking, the build passes
 
 ---
 

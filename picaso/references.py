@@ -14,7 +14,7 @@ used is recorded separately, by name, in `inputs.inputs['references']`:
   the radiative-transfer setup (dimension, calculation, rt_method, raman,
   opacity method); `run_functions` turns it into function names later.
 - Cited setup methods (`inputs.virga`, `inputs.guillot_pt`, the
-  `Parameterize` pt_/chem_/cloud_ functions, ...) write their own name.
+  `Parameterize` ``pt_``/``chem_``/``cloud_`` functions, ...) write their own name.
 
 Each is a single dict write in a call that takes milliseconds or more, and
 nothing is recorded inside numba kernels or loops. The DOIs are only looked
@@ -24,9 +24,9 @@ up (from the `@cite` registry) when references are requested, e.g. by
 
 Driver runs can also get their references without running anything:
 `driver.references(driver_file)` reads the TOML config to see which
-pt_/chem_/cloud_ functions it selects.
+``pt_``/``chem_``/``cloud_`` functions it selects.
 
-To cite a new function anywhere in the codebase, decorate it:
+To cite a new function anywhere in the codebase, decorate it::
 
     from .references import cite
 
@@ -171,6 +171,46 @@ def get_feature(func_name):
     """
     key = _resolve(func_name)
     return FEATURES.get(key) if key else None
+
+
+def docstring_citation_lines(obj, refs=None):
+    """
+    reStructuredText lines listing the papers a cited function needs, for the API docs
+    (docs/conf.py adds them to each docstring with Sphinx's autodoc-process-docstring event).
+
+    Parameters
+    ----------
+    obj : object
+        Any object autodoc documents; only functions tagged with `@cite` give lines
+    refs : References
+        Optional, loaded References for paper names (e.g. 'Toon et al. 1989').
+        Without it the bare DOIs are shown.
+
+    Returns
+    -------
+    list of str
+        empty if `obj` is not cited
+    """
+    dois = getattr(obj, 'dois', None)
+    feature = getattr(obj, 'feature', None)
+    if not dois:
+        #e.g. the function under a cited staticmethod
+        try:
+            key = _qualified_name(obj)
+        except Exception:
+            return []
+        dois, feature = CITATIONS.get(key), FEATURES.get(key)
+    if not dois or not isinstance(dois, tuple):
+        return []
+    lines = ['', '.. rubric:: Cite', '']
+    if feature:
+        lines += [f'*{feature}*', '']
+    for doi in dois:
+        key = refs.bib_key(doi) if refs is not None else None
+        label = paper_label(refs.bib_dict[key]) if key else doi
+        #anonymous link (__): the same DOI appears under many functions
+        lines.append(f'- {label}: `{doi} <https://doi.org/{doi}>`__')
+    return lines + ['']
 
 
 def all_citations():
