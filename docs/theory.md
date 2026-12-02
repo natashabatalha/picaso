@@ -9,6 +9,7 @@ How PICASO's radiative transfer works, and how it compares with other methods. F
 Toon Radiative Transfer in Reflected Light <notebooks/H_radiativetransfer/1_AnalyzingApproximationsReflectedLightToon.py>
 Spherical Harmonics in Reflected Light <notebooks/H_radiativetransfer/2_AnalyzingApproximationsReflectedLightSH.py>
 Spherical Harmonics in Thermal Emission <notebooks/H_radiativetransfer/3_AnalyzingApproximationsThermal.py>
+Level Fluxes with Toon and Spherical Harmonics <notebooks/H_radiativetransfer/4_LevelFluxesSH.py>
 ```
 
 ```{toctree}

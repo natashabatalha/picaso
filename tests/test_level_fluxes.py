@@ -23,10 +23,13 @@ def blackbody_star_file(path, temperature=6000.):
     return str(path)
 
 
-def reflected_level_fluxes(opa, star_file, num_gangle=1):
+RT_METHODS = [('toon', 2), ('SH', 2), ('SH', 4)]
+
+
+def reflected_level_fluxes(opa, star_file, num_gangle=1, rt_method='toon', stream=2):
     from picaso import justdoit as jdi
     case = jdi.inputs()
-    case.approx(get_lvl_flux=True)
+    case.approx(get_lvl_flux=True, rt_method=rt_method, stream=stream)
     case.phase_angle(0, num_gangle=num_gangle, num_tangle=1)
     case.gravity(radius=1, radius_unit=jdi.u.Unit('R_jup'), mass=1, mass_unit=jdi.u.Unit('M_jup'))
     case.star(opa, filename=star_file, w_unit='um', f_unit='erg/(s cm2 Angstrom)',
@@ -43,21 +46,25 @@ def star_file(tmp_path_factory):
     return blackbody_star_file(tmp_path_factory.mktemp('star') / 'blackbody_6000K.txt')
 
 
+@pytest.mark.parametrize('rt_method, stream', RT_METHODS)
 @pytest.mark.parametrize('method', ['monochromatic', 'correlated-k'])
-def test_top_downward_reflected_flux_is_half_the_stellar_flux(mini_opacity, mini_ck_opacity, star_file, method):
+def test_top_downward_reflected_flux_is_half_the_stellar_flux(mini_opacity, mini_ck_opacity, star_file, method,
+                                                               rt_method, stream):
     """
     Monochromatic opacities have one gauss point and correlated-k has eight. The level fluxes must be
     summed over all eight with their weights; keeping only one makes the ck fluxes far too small.
     """
     opa = mini_opacity if method == 'monochromatic' else mini_ck_opacity
-    level, relative_flux, _ = reflected_level_fluxes(opa, star_file)
+    level, relative_flux, _ = reflected_level_fluxes(opa, star_file, rt_method=rt_method, stream=stream)
     np.testing.assert_allclose(np.asarray(level['flux_minus'])[0] / relative_flux, 0.5, rtol=1e-10)
 
 
-def test_disk_geometry_averages_level_fluxes_over_the_visible_hemisphere(mini_opacity, star_file):
+@pytest.mark.parametrize('rt_method, stream', RT_METHODS)
+def test_disk_geometry_averages_level_fluxes_over_the_visible_hemisphere(mini_opacity, star_file, rt_method, stream):
     """At full phase each facet's direct beam is mu1 * F0PI, so the area-weighted (w / mu1) average is
     sum(w) / sum(w / mu1) times F0PI."""
-    level, relative_flux, disco = reflected_level_fluxes(mini_opacity, star_file, num_gangle=10)
+    level, relative_flux, disco = reflected_level_fluxes(mini_opacity, star_file, num_gangle=10,
+                                                         rt_method=rt_method, stream=stream)
     w = np.asarray(disco['gweight'])[:, None] * np.asarray(disco['tweight'])[None, :]
     expected = np.sum(w) / np.sum(w / np.asarray(disco['ubar1']))
     np.testing.assert_allclose(np.asarray(level['flux_minus'])[0] / relative_flux, expected, rtol=1e-10)
@@ -75,12 +82,13 @@ def test_single_column_cannot_be_used_for_thermal_emission(mini_opacity):
         case.spectrum(mini_opacity, calculation='thermal')
 
 
-def test_monochromatic_level_fluxes_are_in_spectrum_units(mini_opacity):
+@pytest.mark.parametrize('rt_method, stream', RT_METHODS)
+def test_monochromatic_level_fluxes_are_in_spectrum_units(mini_opacity, rt_method, stream):
     """With integrated_energy=False the level fluxes are monochromatic: the upward flux at the top
     level is exactly the thermal spectrum."""
     from picaso import justdoit as jdi
     case = jdi.inputs(calculation='browndwarf')
-    case.approx(get_lvl_flux=True, integrated_energy=False)
+    case.approx(get_lvl_flux=True, integrated_energy=False, rt_method=rt_method, stream=stream)
     case.phase_angle(0)
     case.gravity(gravity=100, gravity_unit=jdi.u.Unit('m/(s**2)'))
     pt = pd.read_csv(jdi.HJ_pt(), sep=r'\s+')
@@ -88,7 +96,12 @@ def test_monochromatic_level_fluxes_are_in_spectrum_units(mini_opacity):
                                      'H2': 0.85, 'He': 0.15, 'H2O': 3e-4, 'CO2': 1e-6}))
     out = case.spectrum(mini_opacity, calculation='thermal', full_output=True)
     top_up = np.asarray(out['full_output']['level']['thermal_fluxes']['flux_plus'])[0]
-    np.testing.assert_array_equal(top_up, np.asarray(out['thermal']))
+    if rt_method == 'toon':
+        np.testing.assert_array_equal(top_up, np.asarray(out['thermal']))
+    else:
+        # the SH spectrum computes 1 - exp(-dtau/mu) directly, which loses ~eps/dtau to cancellation in the
+        # dtau ~ 1e-11 top layers of this profile; the SH level fluxes use expm1. Same integral otherwise.
+        np.testing.assert_allclose(top_up, np.asarray(out['thermal']), rtol=1e-4)
 
 
 def test_climate_always_uses_level_fluxes_and_integrated_energy():
