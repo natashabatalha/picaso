@@ -341,8 +341,9 @@ def picaso(bundle,opacityclass, dimension = '1d',calculation='reflected',
                                     w_single_form, w_multi_form, psingle_form, 
                                     w_single_rayleigh, w_multi_rayleigh, psingle_rayleigh,
                                     frac_a, frac_b, frac_c, constant_back, constant_forward, 
-                                    stream, b_top=b_top, flx=calculate_fluxes, 
-                                    single_form=single_form) 
+                                    stream, b_top=b_top, single_form=single_form,
+                                    get_toa_intensity=1, get_lvl_flux=int(get_lvl_flux)) 
+                    flux_minus_all_v, flux_plus_all_v, flux_minus_midpt_all_v, flux_plus_midpt_all_v = flux_out
                 #only other rt scheme is toon right now 
                 else:
                     xint,lvl_fluxes = get_reflected_1d(nlevel, wno,nwno,ng,nt,
@@ -451,14 +452,19 @@ def picaso(bundle,opacityclass, dimension = '1d',calculation='reflected',
 
 
                 elif rt_method == 'SH':
-                    flux, flux_layers = get_thermal_SH(nlevel, wno, nwno, ng, nt, atm.level['temperature'],
-                                                DTAU[:,:,ig], TAU[:,:,ig], W0[:,:,ig], COSB[:,:,ig], 
-                                                DTAU_OG[:,:,ig], TAU_OG[:,:,ig], W0_OG[:,:,ig], 
-                                                W0_no_raman[:,:,ig], COSB_OG[:,:,ig], 
-                                                atm.level['pressure'], ubar1, 
-                                                atm.surf_reflect, stream, atm.hard_surface)
+                    sh_args = (nlevel, wno, nwno, ng, nt, atm.level['temperature'],
+                                DTAU[:,:,ig], TAU[:,:,ig], W0[:,:,ig], COSB[:,:,ig], 
+                                DTAU_OG[:,:,ig], TAU_OG[:,:,ig], W0_OG[:,:,ig], 
+                                W0_no_raman[:,:,ig], COSB_OG[:,:,ig], 
+                                atm.level['pressure'], ubar1, 
+                                atm.surf_reflect, stream, atm.hard_surface, delta_wno)
+                    flux, lvl_fluxes = get_thermal_SH(*sh_args, integrated_energy=False, get_lvl_flux=lvl_in_spectrum_call)
+                    if lvl_in_separate_call:
+                        _, lvl_fluxes = get_thermal_SH(*sh_args, integrated_energy=True, get_lvl_flux=True)
+                    if get_lvl_flux:
+                        flux_minus_all_i, flux_plus_all_i, flux_minus_midpt_all_i, flux_plus_midpt_all_i = lvl_fluxes
 
-                if ((rt_method == 'toon') & get_lvl_flux): 
+                if get_lvl_flux: 
                     #ck-table gauss points 
                     atm.lvl_output_thermal['flux_minus']+=flux_minus_all_i*gauss_wts[ig]
                     atm.lvl_output_thermal['flux_plus']+=flux_plus_all_i*gauss_wts[ig]
@@ -639,7 +645,7 @@ def picaso(bundle,opacityclass, dimension = '1d',calculation='reflected',
         albedo = compress_disco(nwno, cos_theta, xint_at_top, gweight, tweight,F0PI)
         returns['albedo'] = albedo 
 
-        if ((rt_method == 'toon') & get_lvl_flux): 
+        if get_lvl_flux: 
             #each facet's reflected level fluxes are fluxes for that facet, lit at its own mu0. average 
             #them per unit area over the visible hemisphere: a facet's area on the sphere is its disk 
             #weight divided by mu1. for a single column (phase_angle(0, num_gangle=1), the geometry an 
@@ -676,7 +682,7 @@ def picaso(bundle,opacityclass, dimension = '1d',calculation='reflected',
         if full_output: 
             atm.thermal_flux_planet = thermal
 
-        if ((rt_method == 'toon') & get_lvl_flux): 
+        if get_lvl_flux: 
             for i in atm.lvl_output_thermal.keys():
                 delta_wno = getattr(opacityclass,'delta_wno', np.concatenate((np.diff(opacityclass.wno),[np.diff(opacityclass.wno)[-1]])))
                 disk_integrated_lvl_flux = compress_thermal(nwno,atm.lvl_output_thermal[i], gweight, tweight)  
@@ -5291,6 +5297,8 @@ class inputs():
             Toggle rayleigh scattering on/off for multi scattering in SH
         psingle_rayleigh : str 
             Toggle rayleigh scattering on/off for psingle in SH
+        calculate_fluxes : str 
+            Deprecated. 'on' is the same as get_lvl_flux=True, which works for both 'toon' and 'SH'.
         get_lvl_flux : bool
             Default is False. If True, spectrum() also returns the upward and downward fluxes at
             every level (flux_plus, flux_minus) and layer midpoint (flux_plus_mdpt, flux_minus_mdpt)
@@ -5309,6 +5317,10 @@ class inputs():
             For climate calculations (inputs(climate=True)) get_lvl_flux and integrated_energy
             are always True.
         """
+        if calculate_fluxes == 'on':
+            warnings.warn("approx(calculate_fluxes='on') is deprecated: SH level fluxes now come from "
+                "get_lvl_flux=True, the same as for Toon. Setting get_lvl_flux=True.", DeprecationWarning)
+            get_lvl_flux = True
         #climate always needs level fluxes as energies integrated over each wavenumber bin
         if 'climate' in self.inputs['calculation']:
             get_lvl_flux, integrated_energy = True, True

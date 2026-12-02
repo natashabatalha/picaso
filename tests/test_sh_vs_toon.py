@@ -57,7 +57,7 @@ def reflected(method, dtau, w0, rayleigh=False, surf_reflect=0.0):
     else:
         xint, _ = get_reflected_SH(nlevel, nwno, *ubar0.shape, dtau, tau, w0, cosb, ftau_cld, ftau_ray,
                                    np.zeros_like(w0), dtau, tau, w0, cosb, surf_reflect, ubar0, ubar1, cos_theta,
-                                   F0PI, *SH_FORMS, *TTHG, method, b_top=0, flx=0, single_form=0)
+                                   F0PI, *SH_FORMS, *TTHG, method, b_top=0, single_form=0)
     albedo = compress_disco(nwno, cos_theta, xint, gweight, tweight, F0PI)[0]
     return albedo, np.pi * xint[:, 0, 0] / F0PI[0]
 

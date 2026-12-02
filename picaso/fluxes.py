@@ -1804,11 +1804,12 @@ def get_reflected_SH(nlevel, nwno, numg, numt, dtau, tau, w0, cosb, ftau_cld, ft
     dtau_og, tau_og, w0_og, cosb_og, 
     surf_reflect, ubar0, ubar1, cos_theta, F0PI, 
     w_single_form, w_multi_form, psingle_form, w_single_rayleigh, w_multi_rayleigh, psingle_rayleigh,
-    frac_a, frac_b, frac_c, constant_back, constant_forward, stream, b_top=0, flx=0, single_form=0):
+    frac_a, frac_b, frac_c, constant_back, constant_forward, stream, b_top=0, single_form=0,
+    get_toa_intensity=1, get_lvl_flux=0):
     """
-    Computes rooney fluxes given tau and everything is 3 dimensional. This is the exact same function 
-    as `get_flux_geom_1d` but is kept separately so we don't have to do unecessary indexing for 
-    retrievals. 
+    Computes the spherical harmonics (Rooney et al. 2023, SH2 or SH4) reflected light for a 1d
+    column. Same inputs and outputs as `get_reflected_1d`, which uses the Toon et al. 1989
+    two-stream method.
     
     Parameters
     ----------
@@ -1896,16 +1897,28 @@ def get_reflected_SH(nlevel, nwno, numg, numt, dtau, tau, w0, cosb, ftau_cld, ft
         Remember, the output of A & M code does not separate back and forward scattering.
     stream : int 
         Order of expansion of Legendre polynomials (2 or 4)
-    b_top : float 
+    b_top : float
         Upper boundary condition for incoming intensity
-    flx : int 
-        Toggle calculation of layerwise fluxes (0 = do not calculate, 1 = calculate)
-    single_form : int 
+    single_form : int
         Toggle which version of p_single to use (0 = explicit, 1 = legendre)
+    get_toa_intensity : int
+        (Optional) Default=1 computes the TOA intensity you need for a 1D spectrum.
+        0 returns zeros for the TOA intensity.
+    get_lvl_flux : int
+        (Optional) Default=0 does not compute the level fluxes. 1 also returns the upward
+        and downward fluxes at every level and layer midpoint, as `get_reflected_1d` does:
+        the hemispheric fluxes of the SH2 or SH4 solution, with the direct stellar beam
+        added to the downward flux.
+
     Returns
     -------
-    intensity at the top of the atmosphere for all the different ubar1 and ubar2 
-    
+    numpy.ndarray
+        intensity at the top of the atmosphere for all the different ubar1 and ubar2,
+        numg x numt x nwno
+    tuple
+        flux_minus, flux_plus, flux_minus_midpt, flux_plus_midpt, each numg x numt x nlevel x nwno
+        (zeros unless get_lvl_flux=1). The midpoint arrays use the first nlayer rows.
+
     To Do
     -----
     - F0PI Solar flux shouldn't always be 1.. Follow up to make sure that this isn't a bad 
@@ -1915,11 +1928,15 @@ def get_reflected_SH(nlevel, nwno, numg, numt, dtau, tau, w0, cosb, ftau_cld, ft
     """
     #what we want : intensity at the top as a function of all the different angles
     
-    nlayer = nlevel - 1 
+    nlayer = nlevel - 1
     xint_at_top = zeros((numg, numt, nwno))
-    xint_out = zeros((numg, numt, nlevel, nwno))
-    flux = zeros((numg, numt, stream*nlevel, nwno))
-    
+
+    #these are only filled in if get_lvl_flux=1
+    flux_minus_all = zeros((numg, numt, nlevel, nwno))
+    flux_plus_all = zeros((numg, numt, nlevel, nwno))
+    flux_minus_midpt_all = zeros((numg, numt, nlevel, nwno))
+    flux_plus_midpt_all = zeros((numg, numt, nlevel, nwno))
+
     #================ START CRAZE LOOP OVER ANGLE #================
     for ng in range(numg):
         for nt in range(numt):
@@ -1993,29 +2010,40 @@ def get_reflected_SH(nlevel, nwno, numg, numt, dtau, tau, w0, cosb, ftau_cld, ft
             b_top_ = b_top#/(2*pi)
 
             if stream==2:
-                M, B, F_bot, G_bot, F, G, Q1, Q2, lam, q, eta  = setup_2_stream_fluxes(nlayer, nwno, w0, b_top_, b_surface, 
-                surf_reflect, u0, dtau, tau, a, b, fluxes=flx, calculation=0) 
+                M, B, F_bot, G_bot, F, G, Q1, Q2, lam, q, eta  = setup_2_stream_fluxes(nlayer, nwno, w0, b_top_, b_surface,
+                surf_reflect, u0, dtau, tau, a, b, calculation=0)
 
             if stream==4:
-                M, B, F_bot, G_bot, F, G, lam1, lam2, A, eta = setup_4_stream_fluxes(nlayer, nwno, w0, b_top_, b_surface, b_surface_SH4, 
-                    surf_reflect, u0, dtau, tau, a, b, fluxes=flx, calculation=0) 
-
-                # F and G will be nonzero if fluxes=1
-
-            flux_bot = zeros(nwno)
-            intgrl_new = zeros((stream*nlayer, nwno))
-            flux_temp = zeros((stream*nlevel, nwno))
-            intgrl_per_layer = zeros((nlayer, nwno))
-            xint_temp = zeros((nlevel, nwno))
-            multi_scat = zeros((nlayer, nwno))
+                M, B, F_bot, G_bot, F, G, lam1, lam2, A, eta = setup_4_stream_fluxes(nlayer, nwno, w0, b_top_, b_surface, b_surface_SH4,
+                    surf_reflect, u0, dtau, tau, a, b, calculation=0)
 
             #========================= Start loop over wavelength =========================
             X = zeros((stream*nlayer, nwno))
-            flux_temp = zeros((stream*nlevel, nwno))
             for W in range(nwno):
                 X[:,W] = solve_4_stream_banded(M[:,:,W], B[:,W], stream)
-                if flx==1:
-                    flux_temp[:,W] = calculate_flux(F[:,:,W], G[:,W], X[:,W])
+
+            #========================= Get fluxes if needed for climate =========================
+            if get_lvl_flux:
+                if stream==2:
+                    homog = _sh_homogeneous_terms(2, X, dtau, [lam, lam], array([[ones(lam.shape), ones(lam.shape)], [-q, q]]))
+                else:
+                    homog = _sh_homogeneous_terms(4, X, dtau, [lam1, lam1, lam2, lam2], A)
+                #particular solution: I_l = eta_l * exp(-tau/u0), the diffuse light scattered out of the direct beam
+                tau_top = tau[:-1,:]
+                def particular(t):
+                    return [eta[l] * exp(-(tau_top + t) / u0) for l in range(stream)]
+                fluxes = _sh_level_fluxes(stream, dtau, homog, particular)
+                #add in the direct beam to the downwelling flux, as get_reflected_1d does
+                taumid = tau_top + 0.5*dtau
+                flux_minus_all[ng, nt] = fluxes[0] + u0*F0PI*exp(-tau/u0)
+                flux_plus_all[ng, nt] = fluxes[1]
+                flux_minus_midpt_all[ng, nt, :-1] = fluxes[2] + u0*F0PI*exp(-taumid/u0)
+                flux_plus_midpt_all[ng, nt, :-1] = fluxes[3]
+            #========================= End get fluxes if needed for climate =========================
+
+            if not get_toa_intensity:
+                continue
+
             flux_bot = np.sum(F_bot*X, axis=0) + G_bot
 
             intgrl_new = zeros((stream*nlayer, nwno))
@@ -2098,19 +2126,19 @@ def get_reflected_SH(nlevel, nwno, numg, numt, dtau, tau, w0, cosb, ftau_cld, ft
                             + intgrl_per_layer[i,:] / u1) 
 
             xint_at_top[ng,nt,:] = xint_temp[0, :]
-            #xint_out[ng,nt,:,:] = xint_temp
-            flux[ng,nt,:,:] = flux_temp
-    
-    return xint_at_top, flux#, xint_out
+
+    return xint_at_top, (flux_minus_all, flux_plus_all, flux_minus_midpt_all, flux_plus_midpt_all)
 
 #@jit(nopython=True, cache=True, debug=True)
 @cite('10.3847/1538-4357/ad05c5', feature='Thermal emission (spherical harmonics)')
 def get_thermal_SH(nlevel, wno, nwno, numg, numt, tlevel, dtau, tau, w0, cosb, 
             dtau_og, tau_og, w0_og, w0_no_raman, cosb_og, plevel, ubar1,
-            surf_reflect, stream, hard_surface, flx=0):
+            surf_reflect, stream, hard_surface, dwno=None, integrated_energy=False, get_lvl_flux=False):
     """
     The result of this routine is the top of the atmosphere thermal intensity as 
-    a function of gauss and chebychev points accross the disk. 
+    a function of gauss and chebychev points accross the disk, computed with the 
+    spherical harmonics method (Rooney et al. 2023, SH2 or SH4) and the source function 
+    technique. Same outputs as `get_thermal_1d`, which uses the Toon et al. 1989 two-stream method.
 
     Everything here is in CGS units:
 
@@ -2169,14 +2197,28 @@ def get_thermal_SH(nlevel, wno, nwno, numg, numt, tlevel, dtau, tau, w0, cosb,
         Order of expansion of Legendre polynomials (2 or 4)
     hard_surface : int
         0 for no hard surface (e.g. Jupiter/Neptune), 1 for hard surface (terrestrial)
-    flx : int 
-        Toggle calculation of layerwise fluxes (0 = do not calculate, 1 = calculate)
+    dwno : numpy.ndarray 
+        Width of each wavenumber bin (cm-1). Only used when integrated_energy=True.
+    integrated_energy : bool
+        False (spectra) uses the monochromatic blackbody at each wavenumber, so fluxes are 
+        per unit wavelength. True (climate and energy balance) uses the blackbody averaged 
+        over each wavenumber bin of width dwno, so fluxes are per unit wavenumber and 
+        flux*dwno is the energy in each bin. Same as in `get_thermal_1d`.
+    get_lvl_flux : bool
+        (Optional) Default=False computes only the flux at the top and returns the level 
+        fluxes as empty arrays. True also computes the up and down fluxes at every level and 
+        layer midpoint, as `get_thermal_1d` does: for each outgoing angle in ubar1, the 
+        intensity (times 2 pi) from the source function technique, using the SH2 or SH4 
+        solution for the scattering source.
 
     Returns
     -------
     numpy.ndarray
         Thermal flux in CGS units (erg/cm3/s) in a matrix that is 
         numg x numt x nwno
+    tuple
+        flux_minus, flux_plus, flux_minus_mdpt, flux_plus_mdpt, each numg x numt x nlevel x nwno
+        (empty unless get_lvl_flux=True). The midpoint arrays use the first nlayer rows.
     """
     nlayer = nlevel - 1 #nlayers 
 
@@ -2184,7 +2226,10 @@ def get_thermal_SH(nlevel, wno, nwno, numg, numt, tlevel, dtau, tau, w0, cosb,
     w0_og = w0_no_raman
 
     #get matrix of blackbodies 
-    all_b = blackbody(tlevel, 1/wno) #returns nlevel by nwave   
+    if integrated_energy: 
+        all_b = blackbody_integrated(tlevel, wno, dwno)    
+    else: 
+        all_b = blackbody(tlevel, 1/wno) #returns nlevel by nwave   
     b0 = all_b[0:-1,:]
     b1 = (all_b[1:,:] - b0) / dtau # eqn 26 toon 89
     
@@ -2212,24 +2257,43 @@ def get_thermal_SH(nlevel, wno, nwno, numg, numt, tlevel, dtau, tau, w0, cosb,
         a[l,:,:] = (2*l + 1) -  w0 * w_multi[l,:,:]
 
     xint_at_top = zeros((numg, numt, nwno))
-    intensity = zeros((numg, numt, nlevel, nwno))
-    flux = zeros((numg, numt, stream*nlevel, nwno))
 
     if stream==2:
-        M, B, F_bot, G_bot, F, G, Q1, Q2, lam, q, eta =  setup_2_stream_fluxes(nlayer, nwno, w0, b_top, b_surface, 
-                surf_reflect, 0, dtau, tau, a, b, B0=b0, B1=b1, fluxes=flx, calculation=1)
+        M, B, F_bot, G_bot, F, G, Q1, Q2, lam, q, eta =  setup_2_stream_fluxes(nlayer, nwno, w0, b_top, b_surface,
+                surf_reflect, 0, dtau, tau, a, b, B0=b0, B1=b1, calculation=1)
     elif stream==4:
-        M, B, F_bot, G_bot, F, G, lam1, lam2, A, eta = setup_4_stream_fluxes(nlayer, nwno, w0, 
-                b_top, b_surface, b_surface_SH4, surf_reflect, 0, dtau, tau, a, b, B0=b0, B1=b1,  
-                fluxes=flx, calculation=1)
+        M, B, F_bot, G_bot, F, G, lam1, lam2, A, eta = setup_4_stream_fluxes(nlayer, nwno, w0,
+                b_top, b_surface, b_surface_SH4, surf_reflect, 0, dtau, tau, a, b, B0=b0, B1=b1,
+                calculation=1)
 
     #========================= Start loop over wavelength =========================
     X = zeros((stream*nlayer, nwno))
     for W in range(nwno):
         X[:,W] = solve_4_stream_banded(M[:,:,W], B[:,W], stream)
-        if flx==1:
-            flux_temp[:,W] = calculate_flux(F[:,:,W], G[:,W], X)
     flux_bot = np.sum(F_bot*X, axis=0) + G_bot
+
+    #========================= Get level fluxes if needed for climate =========================
+    if get_lvl_flux:
+        if stream==2:
+            homog = _sh_homogeneous_terms(2, X, dtau, [lam, lam], array([[ones(lam.shape), ones(lam.shape)], [-q, q]]))
+        else:
+            homog = _sh_homogeneous_terms(4, X, dtau, [lam1, lam1, lam2, lam2], A)
+        #particular solution for a blackbody linear in tau within each layer: I_0 = (1-w0)/a_0 * (b0 + b1 t),
+        #I_1 = (1-w0)/(a_0 a_1) * b1, and I_2 = I_3 = 0 (the same terms as the z's in setup_*_stream_fluxes)
+        poly0 = zeros((stream, nlayer, nwno)); poly1 = zeros((stream, nlayer, nwno))
+        poly0[0] = (1-w0)/a[0]*b0; poly1[0] = (1-w0)/a[0]*b1
+        poly0[1] = (1-w0)/(a[0]*a[1])*b1
+        #top boundary: the same isothermal layer above the top as get_thermal_1d
+        tau_top = dtau[0,:]*plevel[0]/(plevel[1]-plevel[0])
+        if hard_surface:
+            surface = lambda iubar: all_b[-1,:]*2*pi
+        else:
+            surface = lambda iubar: (all_b[-1,:] + b1[-1,:]*iubar)*2*pi
+        lvl_fluxes = _sh_thermal_level_intensities(nlevel, numg, numt, ubar1, dtau, w0, w_multi, b0, b1,
+                        homog, poly0, poly1, (1 - exp(-tau_top[None,:]/ubar1[:,:,None]))*all_b[0,:]*2*pi, surface)
+    else:
+        empty = zeros((0, 0, 0, 0))
+        lvl_fluxes = (empty, empty, empty, empty)
 
     for ng in range(numg):
         for nt in range(numt):
@@ -2238,7 +2302,6 @@ def get_thermal_SH(nlevel, wno, nwno, numg, numt, tlevel, dtau, tau, w0, cosb,
             intgrl_per_layer = zeros((nlayer, nwno))
             multi_scat = zeros((nlayer, nwno))
             xint_temp = zeros((nlevel, nwno))
-            flux_temp = zeros((stream*nlevel, nwno))
 
             Pubar1 = legP(ubar1[ng,nt]) 
 
@@ -2309,10 +2372,8 @@ def get_thermal_SH(nlevel, wno, nwno, numg, numt, tlevel, dtau, tau, w0, cosb,
                             + intgrl_per_layer[i,:] / ubar1[ng,nt]) 
 
             xint_at_top[ng,nt,:] = xint_temp[0, :]
-            #intensity[ng,nt,:,:] = xint_temp
-            flux[ng,nt,:,:] = flux_temp
     
-    return xint_at_top, flux 
+    return xint_at_top, lvl_fluxes 
 
 #@jit(nopython=True, cache=True)
 def setup_2_stream_fluxes(nlayer, nwno, w0, b_top, b_surface, surf_reflect, ubar0, 
@@ -2795,6 +2856,195 @@ def vec_dot(A,B):
     for i in range(A.shape[0]):
         C += A[i]*B[i]
     return C
+
+#(2l+1) * int_0^1 mu P_l(mu) dmu: the hemispheric flux (over 2 pi) carried by the Legendre moment I_l
+#of the SH intensity. Upward flux uses these, downward flux uses (-1)^l times these. They are the
+#coefficients of the flux boundary conditions in setup_2_stream_fluxes and setup_4_stream_fluxes
+#(e.g. Q1 = (1/2 + q) 2 pi, p1pl = (1/2 + R1 + 5 Q1/8) 2 pi)
+SH_HEMISPHERIC_FLUX = np.array([1/2, 1., 5/8, 0.])
+
+def _exp_segment(x, y):
+    """
+    (exp(x) - exp(y)) / (x - y), written so it is stable when x is close to y.
+    The integral over 0 < s < L of exp(y + (x - y) s / L) is L times this.
+    """
+    d = np.abs(x - y)
+    small = d < 1e-10
+    return exp(np.maximum(x, y)) * np.where(small, 1.0, -np.expm1(-d) / np.where(small, 1.0, d))
+
+def _sh_homogeneous_terms(stream, X, dtau, lams, A):
+    """
+    Splits the solution X of the SH2 or SH4 matrix problem into its homogeneous terms in each layer.
+
+    In each layer, X has one exp(-lam t) and one exp(+lam t) coefficient per eigenvalue lam, where t is
+    the optical depth below the top of the layer (columns ordered as in setup_*_stream_fluxes). The
+    growing term is rewritten as exp(-lam (dtau - t)) times its value at the bottom of the layer (with
+    the same 35 cap on lam*dtau as the matrix problem), so no term overflows.
+
+    Parameters
+    ----------
+    stream : int
+        2 or 4
+    X : numpy.ndarray
+        Solution of the matrix problem, stream*nlayer x nwno
+    dtau : numpy.ndarray
+        Per layer optical depth, nlayer x nwno
+    lams : list of numpy.ndarray
+        Eigenvalue of each column of X (SH2: [lam, lam]; SH4: [lam1, lam1, lam2, lam2])
+    A : numpy.ndarray
+        A[l, j] is the contribution of column j of X to the Legendre moment I_l
+        (SH2: [[1, 1], [-q, q]]; SH4: the A matrix from setup_4_stream_fluxes)
+
+    Returns
+    -------
+    list of (coef, lam, decays_from_top) for each term, and A
+    """
+    terms = []
+    for j in range(stream):
+        coef = X[j::stream, :]
+        if j % 2 == 1:
+            coef = coef / exp(-slice_rav(lams[j]*dtau, 35.0))
+        terms.append((coef, lams[j], j % 2 == 0))
+    return terms, A
+
+def _sh_term_exponent(t, dtau, lam, decays_from_top):
+    """Exponent of a homogeneous term at optical depth t below the top of the layer (always <= 0)"""
+    return -lam*t if decays_from_top else -lam*(dtau - t)
+
+def _sh_level_fluxes(stream, dtau, homog, particular):
+    """
+    Hemispheric diffuse fluxes of the SH2 or SH4 solution at each level and layer midpoint.
+
+    Parameters
+    ----------
+    stream : int
+        2 or 4
+    dtau : numpy.ndarray
+        Per layer optical depth, nlayer x nwno
+    homog : tuple
+        Output of `_sh_homogeneous_terms`
+    particular : function
+        particular(t) returns the particular solution of each Legendre moment I_l at optical depth t
+        below the top of each layer (list of nlayer x nwno arrays)
+
+    Returns
+    -------
+    flux_minus, flux_plus (nlevel x nwno) and flux_minus_mdpt, flux_plus_mdpt (nlayer x nwno)
+    """
+    terms, A = homog
+    def fluxes_at(t):
+        moments = [np.array(p, dtype=float) for p in particular(t)]
+        for j, (coef, lam, decays) in enumerate(terms):
+            term = coef*exp(_sh_term_exponent(t, dtau, lam, decays))
+            for l in range(stream):
+                moments[l] = moments[l] + A[l][j]*term
+        minus = 2*pi*sum((-1)**l*SH_HEMISPHERIC_FLUX[l]*moments[l] for l in range(stream))
+        plus = 2*pi*sum(SH_HEMISPHERIC_FLUX[l]*moments[l] for l in range(stream))
+        return minus, plus
+    top_minus, top_plus = fluxes_at(0.*dtau)
+    bot_minus, bot_plus = fluxes_at(dtau)
+    mid_minus, mid_plus = fluxes_at(0.5*dtau)
+    flux_minus = np.concatenate((top_minus, bot_minus[-1:]))
+    flux_plus = np.concatenate((top_plus, bot_plus[-1:]))
+    return flux_minus, flux_plus, mid_minus, mid_plus
+
+def _sh_thermal_level_intensities(nlevel, numg, numt, ubar1, dtau, w0, w_multi, b0, b1,
+        homog, poly0, poly1, top, surface):
+    """
+    Upward and downward thermal intensities (times 2 pi) at each level and layer midpoint, for each
+    angle in ubar1, with the source function technique: the source function in each layer,
+
+        S(t, mu) = w0 sum_l w_l P_l(mu) I_l(t) + (1 - w0) B(t),
+
+    uses the SH2 or SH4 moments I_l(t), and is integrated exactly along each direction. This is the
+    same method get_thermal_SH uses for the intensity at the top, and the same outputs as get_thermal_1d.
+
+    Parameters
+    ----------
+    nlevel, numg, numt : int
+        Number of levels, gauss and chebyshev angles
+    ubar1 : numpy.ndarray
+        numg x numt cosine of the outgoing angles
+    dtau, w0 : numpy.ndarray
+        Per layer optical depth and single scattering albedo, nlayer x nwno
+    w_multi : numpy.ndarray
+        Legendre coefficients w_l of the phase function, stream x nlayer x nwno
+    b0, b1 : numpy.ndarray
+        Blackbody at the top of each layer, and its slope with optical depth, nlayer x nwno
+    homog : tuple
+        Output of `_sh_homogeneous_terms`
+    poly0, poly1 : numpy.ndarray
+        Particular solution of the moments, I_l(t) = poly0[l] + poly1[l] t, stream x nlayer x nwno
+    top : numpy.ndarray
+        Downward intensity (times 2 pi) at the top for each angle, numg x numt x nwno
+    surface : function
+        surface(mu) returns the upward intensity (times 2 pi) at the bottom at angle mu
+
+    Returns
+    -------
+    flux_minus, flux_plus, flux_minus_mdpt, flux_plus_mdpt, each numg x numt x nlevel x nwno
+    """
+    terms, A = homog
+    stream = len(terms)
+    nlayer, nwno = dtau.shape
+    flux_minus = zeros((numg, numt, nlevel, nwno))
+    flux_plus = zeros((numg, numt, nlevel, nwno))
+    flux_minus_mdpt = zeros((numg, numt, nlevel, nwno))
+    flux_plus_mdpt = zeros((numg, numt, nlevel, nwno))
+    zero, half = 0.*dtau, 0.5*dtau
+
+    for ng in range(numg):
+        for nt in range(numt):
+            u = ubar1[ng,nt]
+            for upward in [True, False]:
+                P = legP(u if upward else -u)
+                wP = [w_multi[l]*P[l] for l in range(stream)]
+                #source function = homogeneous terms (amp_j exp(exponent_j(t))) + p0 + p1 t
+                amps = [w0*coef*sum(wP[l]*A[l][j] for l in range(stream)) for j, (coef, _, _) in enumerate(terms)]
+                p0 = w0*sum(wP[l]*poly0[l] for l in range(stream)) + (1-w0)*b0
+                p1 = w0*sum(wP[l]*poly1[l] for l in range(stream)) + (1-w0)*b1
+
+                def segment(t1, t2):
+                    """
+                    Contribution of the source between t1 and t2 in each layer to the intensity at the
+                    end of the path (t1 going up, t2 going down), and the attenuation along the path
+                    """
+                    L = t2 - t1
+                    x = L/u
+                    atten = exp(-x)
+                    one_minus_atten = -np.expm1(-x) #no cancellation for the very thin layers at the top
+                    #int_0^L s exp(-s/u) ds = u^2 (1 - (1 + x) exp(-x)), with its series for small x
+                    small = x < 1e-3
+                    ramp = u*u*np.where(small, x*x*(0.5 - x/3 + x*x/8), one_minus_atten - x*atten)
+                    if upward:
+                        total = (p0 + p1*t1)*u*one_minus_atten + p1*ramp
+                    else:
+                        total = (p0 + p1*t2)*u*one_minus_atten - p1*ramp
+                    for amp, (coef, lam, decays) in zip(amps, terms):
+                        x1 = _sh_term_exponent(t1, dtau, lam, decays)
+                        x2 = _sh_term_exponent(t2, dtau, lam, decays)
+                        if upward:
+                            total = total + amp*L*_exp_segment(x2 - L/u, x1)
+                        else:
+                            total = total + amp*L*_exp_segment(x2, x1 - L/u)
+                    return 2*pi*total/u, atten
+
+                if upward:
+                    src, atten = segment(zero, dtau)
+                    src_mid, atten_mid = segment(half, dtau)
+                    flux_plus[ng,nt,-1] = surface(u)
+                    for i in range(nlayer-1, -1, -1):
+                        flux_plus[ng,nt,i] = flux_plus[ng,nt,i+1]*atten[i] + src[i]
+                        flux_plus_mdpt[ng,nt,i] = flux_plus[ng,nt,i+1]*atten_mid[i] + src_mid[i]
+                else:
+                    src, atten = segment(zero, dtau)
+                    src_mid, atten_mid = segment(zero, half)
+                    flux_minus[ng,nt,0] = top[ng,nt]
+                    for i in range(nlayer):
+                        flux_minus[ng,nt,i+1] = flux_minus[ng,nt,i]*atten[i] + src[i]
+                        flux_minus_mdpt[ng,nt,i] = flux_minus[ng,nt,i]*atten_mid[i] + src_mid[i]
+
+    return flux_minus, flux_plus, flux_minus_mdpt, flux_plus_mdpt
 
 
 def tidal_flux(T_e, nlevel, pressure, col_den, InjectionBundle):
