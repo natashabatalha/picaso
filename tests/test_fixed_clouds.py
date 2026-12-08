@@ -158,6 +158,26 @@ def test_pt_plots_several_climate_profiles(backend):
         assert len(fig.axes[0].lines) == 2
 
 
+@pytest.mark.parametrize('backend', ['bokeh', 'matplotlib', 'plotly'])
+def test_pt_plots_reference_tables_with_dashes(backend):
+    """jpi.pt takes any dict or DataFrame with pressure and temperature (e.g. a Sonora profile
+    or a condensation curve), and draws each profile with its own line_dash"""
+    out = fake_climate_out()
+    ref = jdi.pd.DataFrame(dict(pressure=out['pressure'], temperature=out['temperature'] - 50))
+    cond = dict(pressure=out['pressure'], temperature=out['temperature'] - 300)
+    fig = jpi.pt([out, ref, cond], legend=['run', 'ref', 'cond'], backend=backend,
+                 line_dash=['solid', 'dashed', 'dotted'])
+    if backend == 'plotly':
+        assert [d.line.dash for d in fig.data] == ['solid', 'dash', 'dot']
+        np.testing.assert_array_equal(fig.data[1].x, ref['temperature'])
+    elif backend == 'matplotlib':
+        assert [l.get_linestyle() for l in fig.axes[0].lines] == ['-', '--', ':']
+    else:
+        assert [r.glyph.line_dash for r in fig.renderers] == [[], [6], [2, 4]]
+    with pytest.raises(ValueError, match='line_dash'):
+        jpi.pt(ref, line_dash='dashdot', backend=backend)
+
+
 def test_flux_analyzer_finds_the_cloud_layers():
     clear, cloudy = jpi.flux_analyzer(fake_climate_out(), fake_climate_out(cloud=True), plot=False)
     assert clear['cloud_range'] is None
