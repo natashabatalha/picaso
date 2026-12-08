@@ -5,9 +5,9 @@
 #       extension: .py
 #       format_name: percent
 #       format_version: '1.3'
-#       jupytext_version: 1.19.1
+#       jupytext_version: 1.19.6
 #   kernelspec:
-#     display_name: pic312
+#     display_name: Python 3 (ipykernel)
 #     language: python
 #     name: python3
 # ---
@@ -160,6 +160,11 @@ pref.get_citations('picaso.justdoit.inputs.virga'), pref.get_feature('picaso.jus
 # %%
 everything = pref.ReferenceTable(pref.method_references(sorted(pref.all_citations())))
 everything
+
+# %%
+everything.to_bib('picaso_methods.bib')   # returns any DOIs missing from your reference data
+print(everything.to_latex())              # methods table (tab:picaso_methods)
+print(everything.acknowledgement())       # paragraph with the PICASO version and \citep keys
 
 # %% [markdown]
 # ## For developers: cite your new function
