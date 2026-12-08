@@ -146,10 +146,9 @@ plt.ylim([200,1e-4])
 # For the case we chose with very low kzz, and solar M/H the disequilibrium profile and bobcat profiles are identical!
 
 # %%
-plt.ylim(200,1.7e-4)
-plt.semilogy(out['temperature'],out['pressure'],"r", label='Resort-Rebin, Chemical Equilibrium')
-plt.semilogy(temp_guess,pressure,color="k",linestyle="--", label='Elf Owl, v1')
-
-plt.legend()
+jpi.pt([out, {'pressure': pressure, 'temperature': temp_guess}],
+       legend=['Resort-Rebin, Chemical Disequilibrium', 'Elf Owl, v1'],
+       colors=['red', 'black'], line_dash=['solid', 'dashed'], backend='plotly',
+       y_range=[200, 1.7e-4], width=700, height=500)
 
 # %%

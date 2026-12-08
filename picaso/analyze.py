@@ -21,12 +21,14 @@ from .justdoit import inputs, opannection, mean_regrid, u, input_xarray, copy
 
 from bokeh.palettes import Cividis
 from multiprocessing import Pool
+from .references import cite
 
 #these are all acceptable input meta data attributes that can GridFitter will look for 
 possible_params = {'planet_params': ['logmh','rp','mp','tint', 'heat_redis','p_reference','logkzz','kzz','mh','cto','p_quench','rainout','teff','logg','gravity','m_length'],
                    'stellar_params' : ['rs','logg','steff','feh','ms'],
                    'cld_params': ['opd','ssa','asy','p_cloud','haze_eff','fsed']}
 
+@cite('10.1038/s41586-022-05269-w', feature='Grid fitting')
 class GridFitter(): 
     """
     Top level grid fitter
@@ -619,102 +621,6 @@ class GridFitter():
         return percent_chance_dict, fig
 
 
-    def plot_chi_posteriors_deprecate(self, grid_name, data_name,parameters, fig=None, ax=None,
-                       x_label_style={}, x_axis_type={}, label=''):
-        """
-        Plots posteriors for a given parameter set 
-
-        Parameters
-        ----------
-        grid_names : str 
-            string of single grid name to plot 
-        data_names : str 
-            data names or string of single 
-        parameters : list, str
-            Name or list of parameter(s) to get the posterior of (e.g. mh or tint) 
-        x_label_style : dict 
-            dictionary with elements of parameters for stylized x axis labels 
-        x_axis_type : dict 
-            dictionry with 'linear' 'log' arguments for the x axis. 
-        labels : list 
-            how to label the data 
-        """
-        if isinstance(parameters, str): parameters=[parameters]
-
-        if label == '':
-            legend_label = grid_name + ' ' + data_name
-        else: 
-            legend_label = label
-
-        if fig == None:
-            if ax == None:
-                plt.style.use('seaborn-v0_8-colorblind')
-                plt.rcParams['figure.figsize'] = [7, 4]           # Figure dimensions
-                plt.rcParams['figure.dpi'] = 300
-                plt.rcParams['image.aspect'] = 1.2                       # Aspect ratio (the CCD is quite long!!!)
-                plt.rcParams['lines.linewidth'] = 1
-                plt.rcParams['lines.markersize'] = 3
-                plt.rcParams['lines.markeredgewidth'] = 0
-
-                cmap = plt.cm.magma
-                #cmap.set_bad('k',1.)
-
-                plt.rcParams['image.cmap'] = 'magma'                   # Colormap.
-                plt.rcParams['image.interpolation'] = 'None'
-                plt.rcParams['image.origin'] = 'lower'
-                plt.rcParams['font.family'] = 'sans-serif'
-                plt.rcParams['font.serif'] = 'DejaVu Sans'
-                plt.rcParams['mathtext.fontset'] = 'stixsans'
-                #plt.rcParams['axes.prop_cycle'] = \
-                #color = plt.cycler()
-                colors=["xkcd:salmon", "dodgerblue", "sandybrown", 'cadetblue', 'orchid', 'lightblue']
-                plt.rcParams["axes.prop_cycle"] = plt.cycler(color=colors)
-                plt.rcParams['figure.dpi'] = 300
-                nrow = 2
-                ncol = int(np.ceil(len(parameters)/nrow))
-                fig,ax = plt.subplots(nrows=nrow,ncols=ncol,figsize=(30,20))
-        
-        nrow=ax.shape[0]
-        ncol=ax.shape[1]
-        #colors=["tomato", "dodgerblue", "gold", 'forestgreen', 'mediumorchid', 'lightblue']
-        iparam = -1 
-        for irow in range(nrow):
-            for icol in range(ncol):
-                iparam+=1
-                if icol==0: ax[irow,icol].set_ylabel("Probability",fontsize=50)
-                if iparam > len(parameters)-1: 
-                    try:
-                        fig.delaxes(ax[irow,icol])
-                        continue
-                    except: 
-                        continue
-                else: 
-                    get_post = _finditem(self.posteriors[grid_name][data_name], parameters[iparam])
-                    if isinstance(get_post, type(None)): 
-                        xgrid,yprob = [0,0,0],[0,0,0]
-                    else: 
-                        xgrid,yprob = get_post
-
-                    ax[irow,icol].set_ylim(1e-2,1)
-                    
-                    if x_axis_type.get(parameters[iparam],'linear') == 'log':
-                        xgrid = np.log10(xgrid)
-                    #cycler = ax[irow,icol]._get_lines.prop_cycler
-                    #col = next(cycler)['color']
-                    ax[irow,icol].bar(xgrid, yprob,
-                        width=[np.mean(abs(np.diff(xgrid)))/2]*len(xgrid), 
-                        #color=col,edgecolor=col,
-                        linewidth=5,label=legend_label,alpha=0.2 )
-                    ax[irow,icol].tick_params(axis='both',which='major',length =40, width=3,direction='in',labelsize=30)
-                    ax[irow,icol].tick_params(axis='both',which='minor',length =10, width=2,direction='in',labelsize=30)
-                    
-                    label = x_label_style.get(parameters[iparam],parameters[iparam])
-                    ax[irow,icol].set_xlabel(label,fontsize=50)
-                    
-                    ax[irow,icol].legend(fontsize=20)
-        return fig, ax 
-
-
     def prep_gridtrieval(self, grid_name):
         """
         Preps the loaded grid for interpolated gridtrieval 
@@ -979,7 +885,26 @@ def custom_interp(final_goal,fitter,grid_name, to_interp='spectra',array_to_inte
         spectra = array_to_interp
 
     
-    #transform to list of unique values 
+    #check that requested values are on the grid before interpolating
+    par_names = list(grid_pars.keys())
+    final_goal = np.atleast_1d(final_goal)
+    if len(final_goal) != len(par_names):
+        raise ValueError(f"custom_interp: final_goal has {len(final_goal)} values but grid "
+                         f"'{grid_name}' has {len(par_names)} parameters. Values must be given "
+                         f"in this order: {par_names}")
+    out_of_bounds = []
+    for name, val in zip(par_names, final_goal):
+        arr = np.asarray(grid_pars[name])
+        if len(arr) < 2:
+            raise ValueError(f"custom_interp: parameter '{name}' has only one grid value "
+                             f"({arr}) in grid '{grid_name}', so it cannot be interpolated.")
+        if (val < arr.min()) or (val > arr.max()):
+            out_of_bounds += [f"  {name} = {val} is outside grid bounds [{arr.min()}, {arr.max()}]"]
+    if len(out_of_bounds) > 0:
+        raise ValueError(f"custom_interp: requested values are off the grid '{grid_name}'. "
+                         "Extrapolation is not supported.\n" + "\n".join(out_of_bounds))
+
+    #transform to list of unique values
     grid_pars = list(grid_pars.values())
     hypercube = np.array(list(itertools.product([0,1],repeat=len(grid_pars))))
     hilos = np.array([find_bounding_values(arr, val)[0] for arr, val in 
@@ -1501,6 +1426,7 @@ def plot_atmosphere(location,bf_filename,gas_names=None,fig=None,ax=None,linesty
 
 
 #equations in Trotta 2008
+@cite('10.1080/00107510802066753', feature='Model comparison (Bayesian evidence)')
 def sigma(lnz1,lnz2):
     """ 
     Author: Mike Line (mrline@asu.edu)

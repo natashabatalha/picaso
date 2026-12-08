@@ -33,8 +33,6 @@ warnings.filterwarnings('ignore')
 jpi.output_notebook()
 import astropy.units as u
 import numpy as np
-import matplotlib.pyplot as plt
-# %matplotlib inline
 
 # %%
 cl_run = jdi.inputs(calculation="browndwarf", climate = True) # start a calculation
@@ -91,24 +89,10 @@ out = cl_run.climate(opacity_ck, save_all_profiles=True, with_spec=True)
 pressure_tang, temp_tang = np.loadtxt("t350g100nc_m1.0.cmp.gz",
                             usecols=[1,3],unpack=True, skiprows = 1)
 
-plt.figure(figsize=(10,10))
-plt.ylabel("Pressure [Bars]", fontsize=25)
-plt.xlabel('Temperature [K]', fontsize=25)
-plt.ylim(500,1e-4)
-plt.xlim(0,3000)
-
-# plt.semilogy(temp_bobcat,pressure_bobcat,color="k",linestyle="--",linewidth=3,label="Sonora Bobcat, Dry Adiabat ")
-plt.semilogy(temp_tang,pressure_tang,color="b",linestyle="--",linewidth=3,label="Tang et al. 2021 Model, Moist Adiabat")
-
-plt.semilogy(out['temperature'],out['pressure'],color="r",linewidth=3,label="Our Run")
-
-plt.minorticks_on()
-plt.tick_params(axis='both',which='major',length =30, width=2,direction='in',labelsize=23)
-plt.tick_params(axis='both',which='minor',length =10, width=2,direction='in',labelsize=23)
-
-plt.legend(fontsize=15)
-
-plt.title(r"T$_{\rm eff}$= 350 K, log(g)=4.0",fontsize=25)
+jpi.pt([{'pressure': pressure_tang, 'temperature': temp_tang}, out],
+       legend=['Tang et al. 2021 Model, Moist Adiabat', 'Our Run'], colors=['blue', 'red'],
+       line_dash=['dashed', 'solid'], backend='plotly', x_range=[0, 3000], y_range=[500, 1e-4],
+       title=r'Teff = 350 K, log(g) = 4.0', width=600, height=600)
 
 # %% [markdown]
 # Overall it looks pretty good! Slight differences are likely due to the difference in the number of layers used (Tang 2021 models use 68 layers and we have 91) as well as the fact that we're using updated ck tables.

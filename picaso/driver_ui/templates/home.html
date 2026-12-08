@@ -1,0 +1,45 @@
+{% extends "base.html" %}
+{% from "_macros.html" import notes %}
+{% block main_class %}home{% endblock %}
+{% block content %}
+<section class="home-block">
+  <header class="hero">
+    <p class="hero-eyebrow">Planetary Intensity Code for Atmospheric Scattering Observations</p>
+    <h1>
+      <picture>
+        <source srcset="{{ url_for('static', filename='logo_dark.png') }}" media="(prefers-color-scheme: dark)">
+        <img src="{{ url_for('static', filename='logo_light.png') }}" alt="PICASO" width="1187" height="456">
+      </picture>
+    </h1>
+    <p class="hero-lede">Model, retrieve and analyze exoplanet and brown dwarf spectra, right from your browser.</p>
+  </header>
+  {% if not refdata_ready %}
+    {{ notes([("warning", "PICASO's reference data was not found, so the modeling and analysis pages are unavailable. "
+                          "Start by setting up the reference data.")]) }}
+  {% endif %}
+  {# One card per top-bar group (navigation.GROUPS), linking to each of its pages. #}
+  <div class="launch-grid">
+    {% for group in nav_groups %}
+      <section class="m3-card launch-card{% if group.label == 'Setup' and not refdata_ready %} highlight{% endif %}">
+        <div class="launch-visual">
+          {% if visuals[group.label] %}
+            <img src="{{ url_for('static', filename=visuals[group.label]) }}" alt="">
+          {% else %}
+            <span class="visual-placeholder">Image placeholder</span>
+          {% endif %}
+        </div>
+        <h2>{{ group.label }}</h2>
+        <p>{{ group.summary }}</p>
+        <ul class="launch-links">
+          {% for page in group.pages %}
+            <li><a href="{{ page.path }}">{{ page.label }}{% if page.wip %} <span class="badge">WIP</span>{% endif %}<span aria-hidden="true">→</span></a></li>
+          {% endfor %}
+        </ul>
+      </section>
+    {% endfor %}
+  </div>
+  <div class="launch-resources">
+    {% for label, url in nav_resources %}<a href="{{ url }}" target="_blank" rel="noopener">{{ label }} ↗</a>{% endfor %}
+  </div>
+</section>
+{% endblock %}

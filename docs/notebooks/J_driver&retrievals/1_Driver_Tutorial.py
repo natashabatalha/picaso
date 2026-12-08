@@ -7,7 +7,7 @@
 #       extension: .py
 #       format_name: percent
 #       format_version: '1.3'
-#       jupytext_version: 1.11.2
+#       jupytext_version: 1.19.6
 #   kernelspec:
 #     display_name: pic312
 #     language: python
@@ -35,7 +35,6 @@
 # %%
 import picaso.driver as go
 import os
-
 # Under normal usage, you would specify the path to your toml file:
 # output = go.run(driver_file="my_driver.toml")
 
@@ -101,7 +100,7 @@ print('Here are some default knot inputs',config['temperature']['knots'])
 # * `calc_type` (str):
 #   * `'spectrum'`: Calculate a single forward spectrum.
 #   * `'retrieval'`: Run a parameter retrieval.
-#   * `'climate'`: Undergo a self-consistent climate calculation (WIP -- not yet implemented).
+#   * `'climate'`: Run a self-consistent climate calculation. Climate runs use their own configuration file (`climate.toml`), see the [Climate Tutorial](6_Climate.html).
 #
 # ---
 #
@@ -219,14 +218,15 @@ print('Here are some default knot inputs',config['temperature']['knots'])
 #   * Parameters: `P_1`, `P_3`, `T_3`, `alpha_1`, `alpha_2`, `beta`
 #   * API Link: See [Parameterize.pt_madhu_seager_09_noinversion](../../picaso.html#picaso.parameterizations.Parameterize.pt_madhu_seager_09_noinversion) or Sphinx role: :meth:`picaso.parameterizations.Parameterize.pt_madhu_seager_09_noinversion`
 #
-# * **`'zj24'`**
-#   * Dict block: `[temperature.zj24]`
+# * **`'zj23'`**
+#   * Dict block: `[temperature.zj23]`
 #   * Parameters: `pressures`, `dTs`, `Tbottom` (based on Zhang+24 parameterization)
-#   * API Link: See [Parameterize.pt_zj24](../../picaso.html#picaso.parameterizations.Parameterize.pt_zj24) or Sphinx role: :meth:`picaso.parameterizations.Parameterize.pt_zj24`
+#   * API Link: See [Parameterize.pt_zj23](../../picaso.html#picaso.parameterizations.Parameterize.pt_zj23) or Sphinx role: :meth:`picaso.parameterizations.Parameterize.pt_zj23`
 #
-# * **`'sonora_bobcat'`**
-#   * Dict block: `[temperature.sonora_bobcat]`
-#   * Parameters: `sonora_path`, `teff` (retrieves Bobcat P-T profile from grid)
+# * **`'sonora'`** (`'sonora_bobcat'` is the old name and still works)
+#   * Dict block: `[temperature.sonora]`
+#   * Parameters: `sonora_path`, `grid` (`bobcat`, `diamondback`, `elfowl`, `flameskimmer`), `teff`, `log_mh`, `cto_relative`, `logkzz`, `fsed`, `chem` (loads the nearest Sonora grid model, see the Sonora models tutorial). A Diamondback model with `fsed` also brings its cloud.
+#   * API Link: See [inputs.sonora](../../picaso.html#picaso.justdoit.inputs.sonora) or Sphinx role: :meth:`picaso.justdoit.inputs.sonora`
 #
 # * **`'userfile'`**
 #   * Dict block: `[temperature.userfile]`
@@ -261,6 +261,10 @@ print('Here are some default knot inputs',config['temperature']['knots'])
 #   * Dict block: `[chemistry.chemeq_on_the_fly]`
 #   * Parameters: `cto_absolute`, `log_mh`
 #   * API Link: See [Parameterize.chem_chemeq_on_the_fly](../../picaso.html#picaso.parameterizations.Parameterize.chem_chemeq_on_the_fly) or Sphinx role: :meth:`picaso.parameterizations.Parameterize.chem_chemeq_on_the_fly`
+#
+# * **`'sonora'`** (Keep the abundances of the Sonora model loaded with `temperature.profile='sonora'`):
+#   * Dict block: `[chemistry.sonora]` (no parameters)
+#   * Works with the grids that save their chemistry: `diamondback`, `elfowl`, `flameskimmer`
 #
 # * **`'userfile'`** (User-provided chemistry profiles):
 #   * Dict block: `[chemistry.userfile]`
@@ -371,4 +375,54 @@ for i in go.cloud_options:#running everything except userfile since the pressure
     if i=='userfile':config['temperature']['profile']='userfile' #just to make sure that pressure grid matches
     test1 = go.run(driver_dict =config)
 
+# %% [markdown]
+# ## What should I cite?
+#
+# You can see the papers for everything your config will run (the radiative transfer for your `observation_type`, and the temperature, chemistry and cloud parameterizations) before running anything. `display_references` shows which paper goes with which part of the model, with a link to each DOI:
+# %%
+config = go.load_template_config()
+config['temperature']['profile']='zj23'
+refs = go.display_references(driver_dict=config)
+refs
+
+# %% [markdown]
+# Write them to a `.bib` file with `refs.to_bib('my_references.bib')`. `go.references` returns the same information as a plain dictionary of DOIs (handy for saving in a TOML file). See the [References tutorial](https://natashabatalha.github.io/picaso/notebooks/References.html) for the references of a model you have already run, including the opacity line lists.
+# %%
+go.references(driver_dict=config)
+
+# %% [markdown]
+# ## Load Planet Properties from NASA Exoplanet Archive
+#
+# Load actual planet and star data to prefill your configs!
+# Then you can experiment with adding clouds or adjusting properties slightly
+# %%
+config = go.load_template_config()
+prefilled = go.prefill_from_exoplanet_archive("55 Cnc c", config)
+
+# %%
+for section in ['object', 'star', 'temperature']:
+    print(section, prefilled[section])
+
+# %% [markdown]
+# ### Search for planets by their properties
+#
+# Don't have a planet in mind? `query_exoplanet_archive` searches the archive by planet and star properties and
+# returns up to 50 matches (change this with `limit`). Give each property a `(min, max)` range, using `None` for
+# an open end. The columns you can search on are listed in `go.ARCHIVE_COLUMNS`:
+# %%
+for column, (description, unit) in go.ARCHIVE_COLUMNS.items():
+    print(f'{column:10s} {description} [{unit}]')
+
+# %% [markdown]
+# For example, planets with radii between 0.5 and 0.6 Jupiter radii and masses between 1.1 and 1.2 Jupiter masses:
+# %%
+planets = go.query_exoplanet_archive(pl_radj=(0.5, 0.6), pl_bmassj=(1.1, 1.2))
+planets
+
+# %% [markdown]
+# Any row of the result can be passed straight to `prefill_from_exoplanet_archive`:
+# %%
+if not planets.empty:
+    prefilled = go.prefill_from_exoplanet_archive(planets.iloc[0], config)
+    print(planets.iloc[0]['pl_name'], prefilled['object'])
 # %%

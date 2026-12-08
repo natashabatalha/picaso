@@ -21,6 +21,7 @@ import sqlite3
 import h5py
 import math
 from scipy.io import FortranFile
+from .references import cite
 
 __refdata__ = os.environ.get('picaso_refdata')
 
@@ -55,8 +56,61 @@ def add_rayleigh_numba(tauray_gauss_0, rayleigh_opa, factor):
         for j in range(nwno):
             tauray_gauss_0[i, j] += rayleigh_opa[j] * f
 
+@jit(nopython=True, cache=True, error_model='numpy')
+def combine_opacity_numba(TAUGAS, TAURAY, TAUCLD, single_scattering_cld, raman_factor):
+    """Single pass version of the numpy block that adds up the taus and computes the
+    scattering fractions and single scattering albedos. error_model='numpy' so that 0/0 gives nan
+    like numpy instead of raising ZeroDivisionError"""
+    nlayer, nwno, ngauss = TAUGAS.shape
+    DTAU = np.empty((nlayer, nwno, ngauss))
+    ftau_cld = np.empty((nlayer, nwno, ngauss))
+    ftau_ray = np.empty((nlayer, nwno, ngauss))
+    GCOS2 = np.empty((nlayer, nwno, ngauss))
+    W0 = np.empty((nlayer, nwno, ngauss))
+    W0_no_raman = np.empty((nlayer, nwno, ngauss))
+    TAU = np.zeros((nlayer+1, nwno, ngauss))
+    for i in range(nlayer):
+        for j in range(nwno):
+            for g in range(ngauss):
+                ray = TAURAY[i, j, g]
+                cld = TAUCLD[i, j, g]
+                ssa_cld = single_scattering_cld[i, j, g]
+                dtau = TAUGAS[i, j, g] + ray + cld
+                DTAU[i, j, g] = dtau
+                ftau_cld[i, j, g] = (ssa_cld * cld)/(ssa_cld * cld + ray)
+                fray = ray/(ray + ssa_cld * cld)
+                ftau_ray[i, j, g] = fray
+                GCOS2[i, j, g] = 0.5*fray
+                W0[i, j, g] = (ray*raman_factor[i, j, g] + cld*ssa_cld) / dtau
+                W0_no_raman[i, j, g] = (ray*0.99999 + cld*ssa_cld) / dtau
+                TAU[i+1, j, g] = TAU[i, j, g] + dtau
+    return DTAU, TAU, ftau_cld, ftau_ray, GCOS2, W0, W0_no_raman
+
+@jit(nopython=True, cache=True, error_model='numpy')
+def delta_eddington_numba(DTAU, W0, COSB, stream):
+    """Single pass version of the numpy delta-eddington block"""
+    nlayer, nwno, ngauss = DTAU.shape
+    f_deltaM = np.empty((nlayer, nwno, ngauss))
+    w0_dedd = np.empty((nlayer, nwno, ngauss))
+    cosb_dedd = np.empty((nlayer, nwno, ngauss))
+    dtau_dedd = np.empty((nlayer, nwno, ngauss))
+    tau_dedd = np.zeros((nlayer+1, nwno, ngauss))
+    for i in range(nlayer):
+        for j in range(nwno):
+            for g in range(ngauss):
+                w0 = W0[i, j, g]
+                cosb = COSB[i, j, g]
+                f = cosb**stream
+                f_deltaM[i, j, g] = f
+                w0_dedd[i, j, g] = w0*(1.-f)/(1.0-w0*f)
+                cosb_dedd[i, j, g] = (cosb-f)/(1.-f)
+                dtau = DTAU[i, j, g]*(1.-w0*f)
+                dtau_dedd[i, j, g] = dtau
+                tau_dedd[i+1, j, g] = tau_dedd[i, j, g] + dtau
+    return dtau_dedd, tau_dedd, w0_dedd, cosb_dedd, f_deltaM
+
 #@jit(nopython=True)
-def compute_opacity_numba_WIP(atmosphere, opacityclass, ngauss=1, stream=2, delta_eddington=True,
+def compute_opacity(atmosphere, opacityclass, ngauss=1, stream=2, delta_eddington=True,
     test_mode=False,raman=0, plot_opacity=False,full_output=False, return_mode=False, fthin_cld = None, do_holes = False):
     """
     Returns total optical depth per slab layer including molecular opacity, continuum opacity. 
@@ -82,9 +136,9 @@ def compute_opacity_numba_WIP(atmosphere, opacityclass, ngauss=1, stream=2, delt
         (Optional) Default =0 which corresponds to oklopcic+2018 raman scattering cross sections. 
         Other options include 1 for original pollack approximation for a 6000K blackbody. 
         And 2 for nothing.  
-    test_mode : bool 
-        (Optional) Default = False to run as normal. This will overwrite the opacities and fix the 
-        delta tau at 0.5. 
+    test_mode : str or None
+        (Optional) Default = False (or None) to run as normal. 'rayleigh' keeps only the rayleigh opacity, 
+        any other string (e.g. 'constant_tau') sets the opacities to the cloud inputs. 
     full_output : bool 
         (Optional) Default = False. If true, This will add taugas, taucld, tauray to the atmosphere class. 
         This is done so that the users can debug, plot, etc. 
@@ -177,24 +231,26 @@ def compute_opacity_numba_WIP(atmosphere, opacityclass, ngauss=1, stream=2, delt
     #====================== ADD CONTIMUUM OPACITY====================== 
     #Set up coefficients needed to convert amagat to a normal human unit
     #these COEF's are only used for the continuum opacity. 
+    #CIA opacities are in cm-1 amagat-2, so COEF1 is the layer integral of 
+    #(n/n_amagat)^2 dz in cm. Everything below is cgs: 
+    #pressure [dyn/cm2], temperature [K], gravity [cm/s2], mmw [g/mol], rgas [erg/K/mol]
     tlevel = atm.level['temperature']
-    #these units are purely because of the wonky continuum units
-    #plevel in this routine is only used for those 
-    plevel = atm.level['pressure']/atm.c.pconv #THIS IS DANGEROUS, used for continuum COEF's below
+    plevel = atm.level['pressure']
     tlayer = atm.layer['temperature']
-    player = atm.layer['pressure']/atm.c.pconv #THIS IS DANGEROUS, used for continuum
-    gravity = atm.planet.gravity / 100.0  #THIS IS DANGEROUS, used for continuum
+    gravity = atm.layer['gravity'] #layer-averaged gravity from get_altitude
 
+    #ACOEF + BCOEF*p = tlayer/T(p), assuming 1/T is linear in p across the layer
     ACOEF = (tlayer/(tlevel[:-1]*tlevel[1:]))*(
             tlevel[1:]*plevel[1:] - tlevel[:-1]*plevel[:-1])/(plevel[1:]-plevel[:-1]) #UNITLESS
 
     BCOEF = (tlayer/(tlevel[:-1]*tlevel[1:]))*(
             tlevel[:-1] - tlevel[1:])/(plevel[1:]-plevel[:-1]) #INVERSE PRESSURE
 
-    COEF1 = atm.c.rgas*273.15**2*.5E5* (
+    #integral of (p T_amagat/(P_amagat T))^2 * R T/(p mmw g) dp  [cm]
+    COEF1 = atm.c.rgas*atm.c.T_amagat**2*0.5* (
         ACOEF* (plevel[1:]**2 - plevel[:-1]**2) + BCOEF*(
             2./3.)*(plevel[1:]**3 - plevel[:-1]**3) ) / (
-        1.01325**2 *gravity*tlayer*atm.layer['mmw']) 
+        atm.c.P_amagat**2 *gravity*tlayer*atm.layer['mmw']) 
 
 
     #go through every molecule in the continuum first 
@@ -220,13 +276,13 @@ def compute_opacity_numba_WIP(atmosphere, opacityclass, ngauss=1, stream=2, delt
         elif (m[0] == "H-") and (m[1] == "ff"):
             factor = (player*atm.layer['mixingratios']['H'].values[:,np.newaxis] * atm.layer['electrons'][:,np.newaxis] * colden / (tlayer*mmw*atm.c.amu*atm.c.k_b))
             if plot_opacity or return_mode:
-                ADDTAU = (opacityclass.continuum_opa['H-ff'] * factor).T
+                ADDTAU = opacityclass.continuum_opa['H-ff'] * factor
                 TAUGAS[:,:,0] += ADDTAU
                 if plot_opacity: opt_figure.line(1e4/opacityclass.wno, ADDTAU[plot_layer,:], alpha=0.7,legend_label=m[0]+m[1], line_width=3, color=colors[c],
                 muted_color=colors[c], muted_alpha=0.2)
                 if return_mode: taus_by_species[m[0]+m[1]] = ADDTAU
             else:
-                add_continuum_numba(TAUGAS[:,:,0], opacityclass.continuum_opa['H-ff'], factor, transpose=True)
+                add_continuum_numba(TAUGAS[:,:,0], opacityclass.continuum_opa['H-ff'], factor, transpose=False)
 
         #H2- 
         elif (m[0] == "H2-") and (m[1] == ""): 
@@ -343,33 +399,19 @@ def compute_opacity_numba_WIP(atmosphere, opacityclass, ngauss=1, stream=2, delt
         atmosphere.taucld = TAUCLD
 
     #====================== ADD EVERYTHING TOGETHER PER LAYER====================== 
-    #formerly DTAU
-    DTAU = TAUGAS + TAURAY + TAUCLD 
-    
-    # This is the fractional of the total scattering that will be due to the cloud
-    #VERY important note. You must weight the taucld by the single scattering 
-    #this is because we only care about the fractional opacity from the cloud that is 
+    #formerly DTAU = TAUGAS + TAURAY + TAUCLD, TAU is its cumsum from the top down
+    #ftau_cld: fraction of the total scattering that will be due to the cloud
+    #VERY important note. You must weight the taucld by the single scattering
+    #this is because we only care about the fractional opacity from the cloud that is
     #scattering. Equivalent to w_ray in optici.f
-    ftau_cld = (single_scattering_cld * TAUCLD)/(single_scattering_cld * TAUCLD + TAURAY)
+    #ftau_ray: formerly GCOSB2, GCOS2 = 0.5*ftau_ray Hansen & Travis 1974 for Rayleigh scattering
+    #W0: TOTAL single scattering with the Raman correction, usually used for reflected light
+    #W0_no_raman: TOTAL single scattering without raman correction but with cloud scattering, for thermal
+    DTAU, TAU, ftau_cld, ftau_ray, GCOS2, W0, W0_no_raman = combine_opacity_numba(
+        TAUGAS, TAURAY, TAUCLD, single_scattering_cld, raman_factor)
 
     #COSB = ftau_cld*asym_factor_cld
     COSB = asym_factor_cld
-
-    #formerly GCOSB2 
-    ftau_ray = TAURAY/(TAURAY + single_scattering_cld * TAUCLD)
-    GCOS2 = 0.5*ftau_ray #Hansen & Travis 1974 for Rayleigh scattering 
-
-    #Raman correction is usually used for reflected light calculations 
-    #although users to have option turn it off in reflected light as well 
-    W0 = (TAURAY*raman_factor + TAUCLD*single_scattering_cld) / (TAUGAS + TAURAY + TAUCLD) #TOTAL single scattering 
-
-    #if a user wants both reflected and thermal, this computes SSA without raman correction, but with 
-    #scattering from clouds still
-    W0_no_raman = (TAURAY*0.99999 + TAUCLD*single_scattering_cld) / (TAUGAS + TAURAY + TAUCLD) #TOTAL single scattering 
-
-    #sum up taus starting at the top, going to depth
-    TAU = np.zeros((nlayer+1, nwno,ngauss))
-    for igauss in range(ngauss): TAU[1:,:,igauss]=numba_cumsum(DTAU[:,:,igauss])
 
     # Clearsky case
     #removing this code as it is bug prone as it generally repeats all code 
@@ -388,7 +430,7 @@ def compute_opacity_numba_WIP(atmosphere, opacityclass, ngauss=1, stream=2, delt
         opt_figure.legend.click_policy="mute"
         show(opt_figure)
 
-    if test_mode != None:  
+    if test_mode:  
             #this is to check against Dlugach & Yanovitskij 
             #https://www.sciencedirect.com/science/article/pii/0019103574901675?via%3Dihub
             if test_mode=='rayleigh':
@@ -428,29 +470,22 @@ def compute_opacity_numba_WIP(atmosphere, opacityclass, ngauss=1, stream=2, delt
 
         #also see these lecture notes are pretty good
         #http://irina.eas.gatech.edu/EAS8803_SPRING2012/Lec20.pdf
-        f_deltaM = COSB**stream
-        w0_dedd=W0*(1.-f_deltaM)/(1.0-W0*f_deltaM)
-        #cosb_dedd=COSB/(1.+COSB)
-        cosb_dedd=(COSB-f_deltaM)/(1.-f_deltaM)
-        dtau_dedd=DTAU*(1.-W0*f_deltaM) 
+        #f_deltaM = COSB**stream, cosb_dedd=(COSB-f_deltaM)/(1.-f_deltaM), tau_dedd is cumsum of dtau_dedd
+        dtau_dedd, tau_dedd, w0_dedd, cosb_dedd, f_deltaM = delta_eddington_numba(DTAU, W0, COSB, stream)
 
-        #sum up taus starting at the top, going to depth
-        tau_dedd = np.zeros((nlayer+1, nwno, ngauss))
-        for igauss in range(ngauss): tau_dedd[1:,:,igauss]=numba_cumsum(dtau_dedd[:,:,igauss])
-    
-        #returning the terms used in 
-        return (dtau_dedd, tau_dedd, w0_dedd, cosb_dedd ,ftau_cld, ftau_ray, GCOS2, 
-                DTAU, TAU, W0, COSB,    #these are returned twice because we need the uncorrected 
+        #returning the terms used in
+        return (dtau_dedd, tau_dedd, w0_dedd, cosb_dedd ,ftau_cld, ftau_ray, GCOS2,
+                DTAU, TAU, W0, COSB,    #these are returned twice because we need the uncorrected
                 W0_no_raman, f_deltaM)            #values for single scattering terms where we use the TTHG phase function
                                         # w0_no_raman is used in thermal calculations only
 
-    else: 
-        return (DTAU, TAU, W0, COSB, ftau_cld, ftau_ray, GCOS2, 
+    else:
+        return (DTAU, TAU, W0, COSB, ftau_cld, ftau_ray, GCOS2,
                 DTAU, TAU, W0, COSB,  #these are returned twice for consistency with the delta-eddington option
-                W0_no_raman, 0*COSB)          #W0_no_raman is used for thermal calculations only 
+                W0_no_raman, 0*COSB)          #W0_no_raman is used for thermal calculations only
 
 
-def compute_opacity(atmosphere, opacityclass, ngauss=1, stream=2, delta_eddington=True,
+def compute_opacity_legacy(atmosphere, opacityclass, ngauss=1, stream=2, delta_eddington=True,
     test_mode=False,raman=0, plot_opacity=False,full_output=False, return_mode=False, fthin_cld = None, do_holes = False):
     """
     Returns total optical depth per slab layer including molecular opacity, continuum opacity. 
@@ -476,9 +511,9 @@ def compute_opacity(atmosphere, opacityclass, ngauss=1, stream=2, delta_eddingto
         (Optional) Default =0 which corresponds to oklopcic+2018 raman scattering cross sections. 
         Other options include 1 for original pollack approximation for a 6000K blackbody. 
         And 2 for nothing.  
-    test_mode : bool 
-        (Optional) Default = False to run as normal. This will overwrite the opacities and fix the 
-        delta tau at 0.5. 
+    test_mode : str or None
+        (Optional) Default = False (or None) to run as normal. 'rayleigh' keeps only the rayleigh opacity, 
+        any other string (e.g. 'constant_tau') sets the opacities to the cloud inputs. 
     full_output : bool 
         (Optional) Default = False. If true, This will add taugas, taucld, tauray to the atmosphere class. 
         This is done so that the users can debug, plot, etc. 
@@ -571,24 +606,26 @@ def compute_opacity(atmosphere, opacityclass, ngauss=1, stream=2, delta_eddingto
     #====================== ADD CONTIMUUM OPACITY====================== 
     #Set up coefficients needed to convert amagat to a normal human unit
     #these COEF's are only used for the continuum opacity. 
+    #CIA opacities are in cm-1 amagat-2, so COEF1 is the layer integral of 
+    #(n/n_amagat)^2 dz in cm. Everything below is cgs: 
+    #pressure [dyn/cm2], temperature [K], gravity [cm/s2], mmw [g/mol], rgas [erg/K/mol]
     tlevel = atm.level['temperature']
-    #these units are purely because of the wonky continuum units
-    #plevel in this routine is only used for those 
-    plevel = atm.level['pressure']/atm.c.pconv #THIS IS DANGEROUS, used for continuum COEF's below
+    plevel = atm.level['pressure']
     tlayer = atm.layer['temperature']
-    player = atm.layer['pressure']/atm.c.pconv #THIS IS DANGEROUS, used for continuum
-    gravity = atm.planet.gravity / 100.0  #THIS IS DANGEROUS, used for continuum
+    gravity = atm.layer['gravity'] #layer-averaged gravity from get_altitude
 
+    #ACOEF + BCOEF*p = tlayer/T(p), assuming 1/T is linear in p across the layer
     ACOEF = (tlayer/(tlevel[:-1]*tlevel[1:]))*(
             tlevel[1:]*plevel[1:] - tlevel[:-1]*plevel[:-1])/(plevel[1:]-plevel[:-1]) #UNITLESS
 
     BCOEF = (tlayer/(tlevel[:-1]*tlevel[1:]))*(
             tlevel[:-1] - tlevel[1:])/(plevel[1:]-plevel[:-1]) #INVERSE PRESSURE
 
-    COEF1 = atm.c.rgas*273.15**2*.5E5* (
+    #integral of (p T_amagat/(P_amagat T))^2 * R T/(p mmw g) dp  [cm]
+    COEF1 = atm.c.rgas*atm.c.T_amagat**2*0.5* (
         ACOEF* (plevel[1:]**2 - plevel[:-1]**2) + BCOEF*(
             2./3.)*(plevel[1:]**3 - plevel[:-1]**3) ) / (
-        1.01325**2 *gravity*tlayer*atm.layer['mmw']) 
+        atm.c.P_amagat**2 *gravity*tlayer*atm.layer['mmw']) 
 
 
     #go through every molecule in the continuum first 
@@ -796,7 +833,7 @@ def compute_opacity(atmosphere, opacityclass, ngauss=1, stream=2, delta_eddingto
         opt_figure.legend.click_policy="mute"
         show(opt_figure)
 
-    if test_mode != None:  
+    if test_mode:  
             #this is to check against Dlugach & Yanovitskij 
             #https://www.sciencedirect.com/science/article/pii/0019103574901675?via%3Dihub
             if test_mode=='rayleigh':
@@ -858,6 +895,7 @@ def compute_opacity(atmosphere, opacityclass, ngauss=1, stream=2, delta_eddingto
                 W0_no_raman, 0*COSB)          #W0_no_raman is used for thermal calculations only 
 
 
+@cite('10.1016/0019-1035(86)90147-8', '10.3847/0004-637X/832/1/30', feature='Raman scattering')
 @jit(nopython=True, cache=True)
 def compute_raman(nwno, nlayer, wno, stellar_shifts, tlayer, cross_sections, j_initial, deltanu):
     """
@@ -948,6 +986,7 @@ def bin_star(wno_new,wno_old, Fp):
     return Fint
 
 
+@cite('10.3847/0004-637X/832/1/30', feature='Raman scattering')
 @jit(nopython=True, cache=True)
 def partition_function(j, T):
     """
@@ -993,6 +1032,7 @@ def partition_sum(T):
         Z += partition_function(j,T)
     return Z
 
+@cite('10.3847/0004-637X/832/1/30', feature='Raman scattering')
 @jit(nopython=True, cache=True)
 def j_fraction(j,T):
     """
@@ -1008,6 +1048,7 @@ def j_fraction(j,T):
     return partition_function(j,T)/partition_sum(T)
 
 #@jit(nopython=True, cache=True)
+@cite('10.1016/0019-1035(86)90147-8', feature='Raman scattering (Pollack approximation)')
 def raman_pollack(nlayer,wave):
     """
     Mystery raman scattering. Couldn't figure out where it came from.. so discontinuing. 
@@ -1098,8 +1139,6 @@ class RetrieveCKs():
         Wavelength range to compuate in the format [min micron, max micron]
     deq : bool 
         Either runs disequilibrium chemistry or not 
-    on_fly : bool, deprecated
-        deprecated, used to turn on and off the old method of doing diseq with 
     """
     def __init__(self,ck_dir,continuum_db,method='preweighted',preload_gases=[],
         wave_range=None):
@@ -1588,6 +1627,7 @@ class RetrieveCKs():
         self.molecular_opa = ln_kappa*6.02214086e+23  #avogadro constant!        
       
     
+    @cite('10.1051/0004-6361/201629322', '10.1088/0004-637X/813/1/47', feature='Opacity mixing (correlated-k, on the fly)')
     def mix_my_opacities_gasesfly(self, atmosphere,exclude_mol=1):
         """
         Top Function to perform "on-the-fly" mixing and then interpolating of 5 opacity sources from Amundsen et al. (2017)
@@ -1754,65 +1794,6 @@ class RetrieveCKs():
         self.molecules=output['molecules']
         self.nwno = len(self.wno)
         self.ngauss = len(self.gauss_pts)
-        """check_hdf5=glob.glob(os.path.join(path,'*.hdf5'))
-        check_npy=glob.glob(os.path.join(path,'*.npy'))
-        self.kappas = {}
-        msg=[]
-        for imol in self.preload_gases: 
-            if os.path.join(path,f'{imol}_1460.hdf5') in check_hdf5:
-                with h5py.File(os.path.join(path,f'{imol}_1460.hdf5'), "r") as f:
-                    #in a future code version we could get these things from the hdf5 file and not assume the 661 table
-                    self.wno = f["wno"][:]
-                    self.nwno=len(self.wno)
-                    self.delta_wno = f["delta_wno"][:]   
-                    self.pressures = f["pressures"][:]   
-                    self.temps = f["temperatures"][:]   
-                    self.gauss_pts = f["gauss_pts"][:]  
-                    self.gauss_wts = f["gauss_wts"][:]
-                    self.ngauss = len(self.gauss_pts)
-                    #do we really need nc_p.. i think not but leave for now 
-                    s1460 = pd.read_csv(os.path.join(__refdata__,'opacities','grid1460.csv'))
-                    pres=s1460['pressure_bar'].unique().astype(float)
-                    #all temperatures
-                    temp=s1460['temperature_K'].unique().astype(float)
-                    self.nc_p = s1460.groupby('temperature_K').size().values
-                    #want the axes to be [npressure, ntemperature, nwave, ngauss ]
-                    array = f["kcoeffs"][:] 
-                    self.kappas[imol] = array
-            elif os.path.join(path,f'{imol}_1460.npy') in check_npy:
-                msg = ['Warning: npy files for DEQ will be deprecated in a future PICASO udpate. Please download the hdf5 files, explanation here https://natashabatalha.github.io/picaso/notebooks/climate/12c_BrownDwarf_DEQ.html']
-                array = np.load(os.path.join(path,f'{imol}_1460.npy')).copy()
-                pts,wts = g_w_2gauss(order=4,gfrac=0.95)
-                self.get_new_wvno_grid_661() #this sets self.delta_wno, wno and nwno
-                s1460 = pd.read_csv(os.path.join(__refdata__,'opacities','grid1460.csv'))
-                pres=s1460['pressure_bar'].unique().astype(float)
-                #all temperatures
-                temp=s1460['temperature_K'].unique().astype(float)
-                self.nc_p = s1460.groupby('temperature_K').size().values
-                self.pressures = pres
-                self.temps = temp
-                self.gauss_wts=wts
-                self.gauss_pts=pts
-                self.ngauss = array.shape[-1]
-                self.kappas[imol] = array
-            elif imol in ''.join(self.avail_continuum):
-                msg += [f'Found a CIA molecule, which doesnt require a correlated-K table. The gaseous opacity of {imol} will not be included unless you first create a CK table for it.']
-                #warnings.warn(msg, UserWarning)    
-                #gases_fly.pop(gases_fly.index(imol))        
-            else: 
-                msg+=[f'hdf5 or npy ck tables for {imol} not found in {path}. Please see tutorial documentation https://natashabatalha.github.io/picaso/notebooks/climate/12c_BrownDwarf_DEQ.html to make sure you have downloaded the needed files and placed them in this folder']
-                #warnings.warn(msg, UserWarning)
-                #gases_fly.pop(gases_fly.index(imol))
-        
-        warnings.warn(' '.join(np.unique(msg)), UserWarning)
-
-        if len(self.kappas.keys())==0: raise Exception('Uh oh. No molecules are left to mix. Its likely you have not downloaded the correct files. Please see tutorial documentation https://natashabatalha.github.io/picaso/notebooks/climate/12c_BrownDwarf_DEQ.html to make sure you have downloaded the needed files and placed them in this folder')
-
-        #self.gases_fly=list(self.kappas.keys())
-        #this is redundant but not ready to fully get rid of gases_fly
-        #to be consistent with everything gases_fly should be replaced with 
-        #self.molecules
-        self.molecules=list(self.kappas.keys())"""
 
     def get_new_wvno_grid_661(self):
         path = os.path.join(__refdata__, 'climate_INPUTS/')
@@ -1978,7 +1959,7 @@ class RetrieveCKs():
         cur = conn.cursor()
         return cur,conn
 
-    ###### BEGIN soon to be deprecated functions
+    ###### legacy 1060 functions (kept for reference, not used by PICASO)
     def get_legacy_data_1060(self,wave_range, deq=False):
         """
         Function to read the legacy data of the 1060 grid computed by Roxana Lupu. 
@@ -2066,246 +2047,6 @@ class RetrieveCKs():
         self.full_abunds['temperature'] = np.concatenate([[i]*max(self.nc_p) for i in self.temps])[self.pressures>0]
 
 
-    ###### BEGIN deprecated functions ######
-    # These are all from the old Karilid method of diseq
-    # The disequilibrium on the fly code replaces these 
-    def load_kcoeff_arrays_deprecate(self, path):
-        """
-        This loads and returns the kappa tables from Theodora's bin_mol files
-        will have this very hardcoded.
-        use this func only once before run begins
-        """
-        max_wind = 670 # this can change as well but hopefully not
-
-
-        n_windows = 661 # wait for 196 , then this is 196
-
-        npres = 18 # max pres grid #
-        ntemp = 60 # max temp grid #
-
-        f = FortranFile( path+'/bin_CO', 'r' )
-
-        dummy1= f.read_record(dtype='float32')
-        dummy2 = f.read_reals( dtype='float32' )
-        k_co = f.read_reals( dtype='float' )
-        dummy3 = f.read_reals( dtype='float' )
-        dummy4 = f.read_reals( dtype='int16' )
-
-        kco = np.reshape(k_co,(ntemp,npres,16,max_wind))
-        
-
-        f = FortranFile( path+'/bin_CH4', 'r' )
-
-        dummy1= f.read_record(dtype='float32')
-        dummy2 = f.read_reals( dtype='float32' )
-        k_ch4 = f.read_reals( dtype='float' )
-        dummy3 = f.read_reals( dtype='float' )
-        dummy4 = f.read_reals( dtype='int16' )
-        
-        kch4 = np.reshape(k_ch4,(ntemp,npres,16,max_wind))
-
-        f = FortranFile( path+'/bin_NH3', 'r' )
-
-        dummy1= f.read_record(dtype='float32')
-        dummy2 = f.read_reals( dtype='float32' )
-        k_nh3 = f.read_reals( dtype='float' )
-        dummy3 = f.read_reals( dtype='float' )
-        dummy4 = f.read_reals( dtype='int16' )
-
-        knh3 = np.reshape(k_nh3,(ntemp,npres,16,max_wind))
-
-        f = FortranFile( path+'/bin_H2O', 'r' )
-
-        dummy1= f.read_record(dtype='float32')
-        dummy2 = f.read_reals( dtype='float32' )
-        k_h2o = f.read_reals( dtype='float' )
-        dummy3 = f.read_reals( dtype='float' )
-        dummy4 = f.read_reals( dtype='int16' )
-
-        kh2o = np.reshape(k_h2o,(ntemp,npres,16,max_wind))
-
-        f = FortranFile( path+'/bin_deq_rst_4', 'r' )
-
-        dummy1= f.read_record(dtype='float32')
-        dummy2 = f.read_reals( dtype='float32' )
-        k_back = f.read_reals( dtype='float' )
-        dummy3 = f.read_reals( dtype='float' )
-        dummy4 = f.read_reals( dtype='int16' )
-        
-        kback = np.reshape(k_back,(ntemp,npres,16,max_wind))
-
-        kback = kback.swapaxes(0,1)
-        kback = kback.swapaxes(2,3)
-
-        kh2o = kh2o.swapaxes(0,1)
-        kh2o = kh2o.swapaxes(2,3)
-
-        kch4 = kch4.swapaxes(0,1)
-        kch4 = kch4.swapaxes(2,3)
-
-        knh3 = knh3.swapaxes(0,1)
-        knh3 = knh3.swapaxes(2,3)
-
-        kco = kco.swapaxes(0,1)
-        kco = kco.swapaxes(2,3)
-
-
-        self.kappa_back = kback[:,:,0:self.nwno,0:self.ngauss]
-        self.kappa_h2o = kh2o[:,:,0:self.nwno,0:self.ngauss]
-        self.kappa_co = kco[:,:,0:self.nwno,0:self.ngauss]
-        self.kappa_nh3 = knh3[:,:,0:self.nwno,0:self.ngauss]
-        self.kappa_ch4 = kch4[:,:,0:self.nwno,0:self.ngauss]
-
-    def mix_my_opacities_deprecate(self, atmosphere):
-        """
-        Top Function to perform "on-the-fly" mixing and then interpolating of 5 opacity sources from Amundsen et al. (2017)
-        """
-        #mix_co =   bundle.inputs['atmosphere']['profile']['CO'] # mixing ratio of CO
-        #mix_h2o =  bundle.inputs['atmosphere']['profile']['H2O'] # mixing ratio of H2O
-        #mix_ch4 =  bundle.inputs['atmosphere']['profile']['CH4'] # mixing ratio of CH4
-        #mix_nh3 =  bundle.inputs['atmosphere']['profile']['NH3'] # mixing ratio of NH3
-
-
-        # Access mixing ratios directly from the 'atmosphere.layer' structure
-        mix_co = atmosphere.layer['mixingratios']['CO'].values  # mixing ratio of CO
-        mix_h2o = atmosphere.layer['mixingratios']['H2O'].values  # mixing ratio of H2O
-        mix_ch4 = atmosphere.layer['mixingratios']['CH4'].values  # mixing ratio of CH4
-        mix_nh3 = atmosphere.layer['mixingratios']['NH3'].values  # mixing ratio of NH3
-
-        mix_rest= np.zeros_like(mix_co) #mixing ratio of the rest of the atmosphere
-        
-        
-        mix_rest = 1.0- (mix_co+mix_h2o+mix_ch4+mix_nh3)#+mix_co2+mix_n2+mix_hcn)
-
-        indices, t_interp,p_interp = self.get_mixing_indices(atmosphere) # gets nearest neighbor indices
-
-        # Mix all opacities in the four nearest neighbors of your T(P) profile
-        # these nearest neighbors will be used for interpolation
-        kappa_mixed = mix_all_gases(np.array(self.kappa_ch4),np.array(self.kappa_nh3),np.array(self.kappa_h2o),
-                                    np.array(self.kappa_co),np.array(self.kappa_back),np.array(mix_ch4),np.array(mix_nh3),np.array(mix_h2o),
-                                    np.array(mix_co),np.array(mix_rest),
-                                    np.array(self.gauss_pts),np.array(self.gauss_wts),indices)
-        kappa = np.zeros(shape=(len(mix_co)-1,self.nwno,self.ngauss))
-        # now perform the old nearest neighbor interpolation to produce final opacities
-        for i in range(len(mix_co)-1):
-            kappa[i,:,:] = (((1-t_interp[i])* (1-p_interp[i]) * kappa_mixed[i,:,:,0]) +
-                        ((t_interp[i])  * (1-p_interp[i]) * kappa_mixed[i,:,:,1]) + 
-                        ((t_interp[i])  * (p_interp[i])   * kappa_mixed[i,:,:,3]) + 
-                        ((1-t_interp[i])* (p_interp[i])   * kappa_mixed[i,:,:,2]) )
-        self.molecular_opa = np.exp(kappa)*6.02214086e+23
-    
-    def get_gauss_pts_661_1460_deprecate(self):
-        """NOT needed anymore, should be replaced with 1460 function
-        Function to read the legacy data of the 1060 grid computed by Roxana Lupu. 
-        Note
-        ----
-        This function is **highly** sensitive to the file format. You cannot edit the ascii file and then 
-        run this function. Each specific line is accounted for.
-        """
-        data = pd.read_csv(os.path.join(self.ck_filename,'ascii_data'), 
-                  sep=r'\s+',header=None, 
-                  names=list(range(9)),dtype=str)
-
-        num_species = int(data.iloc[0,0])
-        max_ele = 35 
-        self.max_tc = 73 
-        self.max_pc = 20
-        max_windows = 200 
-
-        self.molecules = [str(data.iloc[i,j]) for i in [0,1,2] 
-           for j in range(9)][1:num_species+1]
-
-        last = [float(data.iloc[int(max_ele*self.max_pc*self.max_tc/3)+3,0])]
-
-        end_abunds = 3+int(max_ele*self.max_pc*self.max_tc/3)
-        abunds = list(np.array(
-            data.iloc[3:end_abunds,0:3].astype(float)
-            ).ravel())
-        abunds = abunds + last
-        #abunds = np.reshape(abunds,(self.max_pc,self.max_tc,max_ele),order='F')
-
-        #self.nwno = int(data.iloc[end_abunds,1])
-
-        end_window = int(max_windows/3)
-        #self.wno = (data.iloc[end_abunds:end_abunds+end_window,0:3].astype(float)).values.ravel()[2:]
-        #self.delta_wno = (data.iloc[end_abunds+end_window+1:1+end_abunds+2*end_window,0:3].astype(float)).values.ravel()[1:-1]
-        end_windows =2+end_abunds+2*end_window
-
-        nc_t=int(data.iloc[end_windows,0])
-        #this defines the number of pressure points per temperature grid
-        #historically not all pressures are run for all temperatures
-        #though in 1460 there are always 20
-        self.nc_p = np.array(data.iloc[end_windows:1+end_windows+int(self.max_tc/6),0:6].astype(int
-                    )).ravel()[1:-4]
-        end_npt = 1+end_windows+int(self.max_tc/6) + 11 #11 dummy rows
-
-        first = list(data.iloc[end_npt,4:5].astype(float))
-
-        #convert to bars
-        self.pressures = np.array(first+list(np.array(data.iloc[end_npt+1:end_npt + int(self.max_pc*self.max_tc/3) + 2,0:3]
-                                 .astype(float))
-                                 .ravel()[0:-2]))/1e3
-
-        end_ps = end_npt + int(self.max_pc*self.max_tc/3)
-
-        self.temps = list(np.array(data.iloc[end_ps+1:2+int(end_ps+nc_t/3),0:3]
-                        .astype(float))
-                        .ravel()[1:-1])
-        end_temps = int(end_ps+nc_t/3)+1
-
-        ngauss1, ngauss2,  =data.iloc[end_temps,2:4].astype(int)
-        gfrac = float(data.iloc[end_temps+1,0])
-        self.ngauss = int(data.iloc[end_temps+1,1])
-
-        assert self.ngauss == 8, 'Legacy code uses 8 gauss points not {0}. Check read in statements'.format(self.ngauss)
-
-        gpts_wts = np.reshape(np.array(data.iloc[end_temps+1:2+end_temps+int(2*self.ngauss/3),0:3]
-         .astype(float)).ravel()[2:], (self.ngauss,2))
-
-        self.gauss_pts = np.array([i[0] for i in gpts_wts])
-        self.gauss_wts = np.array([i[1] for i in gpts_wts])
-        
-        
-        #finally add pressure/temperature scale to abundances
-        self.full_abunds['pressure']= self.pressures[self.pressures>0]
-        self.full_abunds['temperature'] = np.concatenate([[i]*max(self.nc_p) for i in self.temps])[self.pressures>0]
-
-    def get_opacities_deq_deprecate(self, atmosphere):
-        self.get_continuum(atmosphere)
-        self.mix_my_opacities(atmosphere)
-   
-    def run_cia_spline_deprecate(self):
- 
-        temps = self.cia_temps
-   
-        cia_mol = [['H2', 'H2'], ['H2', 'He'], ['H2', 'N2'], ['H2', 'H'], ['H2', 'CH4'], ['H-', 'bf'], ['H-', 'ff'], ['H2-', '']]
-        cia_names = {key[0]+key[1]  for key in cia_mol}
-          
-
-        cia_names = list(key[0]+key[1]  for key in cia_mol)
-        
-        self.cia_splines = {}
-        for i in cia_names :
-            hdul = fits.open(os.path.join(__refdata__,'climate_INPUTS/'+i+'.fits'))
-            data= hdul[0].data
-            self.cia_splines[i] = data
-        
-    def run_cia_spline_661_deprecate(self):
-        path =os.path.join(__refdata__, 'climate_INPUTS/')# '/Users/sagnickmukherjee/Documents/GitHub/Disequilibrium-Picaso/reference/climate_INPUTS/'
-        temps = self.cia_temps
-   
-        cia_mol = [['H2', 'H2'], ['H2', 'He'], ['H2', 'N2'], ['H2', 'H'], ['H2', 'CH4'], ['H-', 'bf'], ['H-', 'ff'], ['H2-', '']]
-        cia_names = {key[0]+key[1]  for key in cia_mol}
-          
-
-        cia_names = list(key[0]+key[1]  for key in cia_mol)
-        
-        self.cia_splines = {}
-        for i in cia_names :
-            hdul = fits.open(path+i+'661.fits')
-            data= hdul[0].data
-            self.cia_splines[i] = data
-    
 class RetrieveOpacities():
     """
     This will be the class that will retrieve the opacities from the sqlite3 database. Right 
@@ -2423,9 +2164,7 @@ class RetrieveOpacities():
 
     def convert_array(clas, text):
         """needed to interpret bytes to array"""
-        out = io.BytesIO(text)
-        out.seek(0)
-        return np.load(out)
+        return _npy_frombuffer(text)
 
     def get_available_data(self, wave_range, resample):
         """Get the pressures and temperatures that are available for the continuum and molecules"""
@@ -2456,13 +2195,18 @@ class RetrieveOpacities():
         self.temps = df['temperature'].unique() #used for interpolation
         self.t_inv_grid = 1/self.temps
         self._pt_ids, _ = _build_ptid_lookup(self.pt_pairs)
+        #log pressure and temperature of each pt pair, used for the nearest neighbor search
+        self._pt_log_p = np.log(np.array([i[1] for i in self.pt_pairs], dtype=np.float64))
+        self._pt_temps = np.array([i[2] for i in self.pt_pairs], dtype=np.float64)
 
         #Get the wave grid info
         cur.execute('SELECT wavenumber_grid FROM header')
-        self.wno =  cur.fetchone()[0][::self.resample]
-        self.wave = 1e4/self.wno 
-        if wave_range == None: 
-            self.loc = [True]*len(self.wno )
+        #copy because blobs are decoded as read-only views
+        self.wno =  np.array(cur.fetchone()[0][::self.resample])
+        self.wave = 1e4/self.wno
+        if wave_range == None:
+            #a slice keeps every point without the cost of a boolean list index on every blob
+            self.loc = slice(None)
         else:
             self.loc = np.where(((self.wave>min(wave_range)) & (self.wave<max(wave_range))))
         self.wave = self.wave[self.loc]
@@ -2734,17 +2478,14 @@ class RetrieveOpacities():
 
         #CONTINUUM
         #find nearest temp for cia grid
-        tcia = [np.unique(self.cia_temps)[find_nearest(np.unique(self.cia_temps),i)] for i in tlayer]
+        tcia, tcia_layer = self._nearest_cia_temps(tlayer)
         cia_mol = list(self.continuum_opa.keys())
 
         data = self._get_query_continuum(tcia, cia_mol, cur)
 
+        self._fill_continuum(data, tcia, tcia_layer)
 
-        for i in self.continuum_opa.keys():
-            for j,ind in zip(tcia,range(nlayer)):
-                self.continuum_opa[i][ind,:] = data[i+'_'+str(j)][::self.resample][self.loc]
-  
-        conn.close() 
+        conn.close()
 
     def get_opacities_nearest(self, atmosphere, exclude_mol=1):
         """
@@ -2764,11 +2505,11 @@ class RetrieveOpacities():
         self.molecular_opa = {key:np.zeros((nlayer, self.nwno)) for key in molecules}
         self.continuum_opa = {key[0]+key[1]:np.zeros((nlayer, self.nwno)) for key in cia_molecules}
 
-        #this will make getting opacities faster 
         #this is getting the ptid corresponding to the pairs
-        ind_pt=[min(self.pt_pairs, 
-            key=lambda c: math.hypot(np.log(c[1])- np.log(coordinate[0]), c[2]-coordinate[1]))[0] 
-                for coordinate in  zip(player,tlayer)]
+        #nearest neighbor in (ln P, T); argmin keeps the first pair on ties, as min() did
+        dist = np.hypot(self._pt_log_p[np.newaxis,:] - np.log(np.asarray(player))[:,np.newaxis],
+                        self._pt_temps[np.newaxis,:] - np.asarray(tlayer)[:,np.newaxis])
+        ind_pt = self._pt_ids[dist.argmin(axis=1)].tolist()
         atmosphere.layer['pt_opa_index'] = ind_pt
 
         if self.preload:
@@ -2788,7 +2529,7 @@ class RetrieveOpacities():
 
         #continuum
         #find nearest temp for cia grid
-        tcia = [np.unique(self.cia_temps)[find_nearest(np.unique(self.cia_temps),i)] for i in tlayer]
+        tcia, tcia_layer = self._nearest_cia_temps(tlayer)
         cia_mol = list(self.continuum_opa.keys())
 
         if self.preload:
@@ -2796,12 +2537,28 @@ class RetrieveOpacities():
         else:
             data = self._get_query_continuum(tcia, cia_mol, cur)
 
+        self._fill_continuum(data, tcia, tcia_layer)
 
+        conn.close()
+
+    def _nearest_cia_temps(self, tlayer):
+        """
+        Nearest continuum grid temperature for each layer.
+        Returns the unique temperatures needed and, per layer, its index into them.
+        """
+        cia_temps = np.unique(self.cia_temps)
+        #argmin keeps the first temperature on ties, as find_nearest does
+        nearest = cia_temps[np.abs(np.asarray(tlayer)[:,np.newaxis] - cia_temps[np.newaxis,:]).argmin(axis=1)]
+        return np.unique(nearest, return_inverse=True)
+
+    def _fill_continuum(self, data, tcia, tcia_layer):
+        """
+        Fill continuum_opa from queried data, slicing each needed temperature
+        once and then copying it to every layer that uses it.
+        """
         for i in self.continuum_opa.keys():
-            for j,ind in zip(tcia,range(nlayer)):
-                self.continuum_opa[i][ind,:] = data[i+'_'+str(j)][::self.resample][self.loc]
-
-        conn.close() 
+            block = np.array([data[i+'_'+str(j)][::self.resample][self.loc] for j in tcia])
+            self.continuum_opa[i][:] = block[tcia_layer]
 
     def compute_stellar_shits(self, wno_star, flux_star):
         """
@@ -3061,6 +2818,21 @@ class RetrieveOpacitiesHDF5(RetrieveOpacities):
             except Exception:
                 pass
             self._h5 = None
+
+    def __getstate__(self):
+        """Drop live h5py handles when this opacity object is sent to a worker."""
+        state = self.__dict__.copy()
+        for name in ("_h5", "_header", "_molecular_group", "_continuum_group"):
+            state.pop(name, None)
+        return state
+
+    def __setstate__(self, state):
+        """Reopen the read-only HDF5 groups inside the worker process."""
+        self.__dict__.update(state)
+        self._h5 = h5py.File(self.db_filename, "r")
+        self._header = self._h5["header"]
+        self._molecular_group = self._h5["molecular"]
+        self._continuum_group = self._h5["continuum"]
 
     def __del__(self):
         self.close()
@@ -3325,6 +3097,37 @@ def convert_array(clas, text):
     out = io.BytesIO(text)
     out.seek(0)
     return np.load(out).copy()
+
+#parsed .npy headers, keyed by the raw header bytes
+_NPY_HEADER_CACHE = {}
+
+def _npy_frombuffer(blob):
+    """
+    Interpret bytes written by `adapt_array` (np.save) as a read-only array view, without copying.
+    Every blob in an opacity db shares the same header, so it is parsed once and cached
+    (parsing it is most of the cost of np.load). Falls back to np.load for anything unusual.
+    """
+    if blob[:6] != b'\x93NUMPY' or blob[6] not in (1, 2):
+        return np.load(io.BytesIO(blob))
+    if blob[6] == 1:
+        offset = 10 + int.from_bytes(blob[8:10], 'little')
+    else:
+        offset = 12 + int.from_bytes(blob[8:12], 'little')
+    header = bytes(blob[:offset])
+    parsed = _NPY_HEADER_CACHE.get(header)
+    if parsed is None:
+        f = io.BytesIO(header)
+        major, _ = np.lib.format.read_magic(f)
+        if major == 1:
+            parsed = np.lib.format.read_array_header_1_0(f)
+        else:
+            parsed = np.lib.format.read_array_header_2_0(f)
+        _NPY_HEADER_CACHE[header] = parsed
+    shape, fortran_order, dtype = parsed
+    if dtype.hasobject:
+        return np.load(io.BytesIO(blob))
+    arr = np.frombuffer(blob, dtype=dtype, count=int(np.prod(shape)), offset=offset)
+    return arr.reshape(shape, order='F' if fortran_order else 'C')
 
 @jit(nopython=True, cache=True)
 def find_nearest(array,value):

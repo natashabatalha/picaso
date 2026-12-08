@@ -4,6 +4,9 @@ import numpy as np
 import time
 import pickle as pk
 from scipy.linalg import solve_banded
+from .references import cite
+
+SIGMA_SB = 5.670374419e-5 # stefan-boltzmann constant, erg/(cm2 s K4) (CODATA 2018)
 
 @jit(nopython=True, cache=True)
 def slice_eq(array, lim, value):
@@ -351,6 +354,7 @@ def pent_diag_solve(l, A, B, C, D, E, F):
 
     return X
 
+@cite('10.1029/JD094iD13p16287', '10.3847/1538-4357/ac3d32', feature='Reflected light (3D)')
 @jit(nopython=True, cache=True)
 def get_reflected_3d(nlevel, wno,nwno, numg,numt, dtau_3d, tau_3d, w0_3d, cosb_3d,gcos2_3d, ftau_cld_3d,ftau_ray_3d,
     dtau_og_3d, tau_og_3d, w0_og_3d, cosb_og_3d, 
@@ -663,353 +667,7 @@ def get_reflected_3d(nlevel, wno,nwno, numg,numt, dtau_3d, tau_3d, w0_3d, cosb_3
     
     return xint_at_top
 
-@jit(nopython=True, cache=True)
-def get_reflected_1d_deprecate(nlevel, wno,nwno, numg,numt, dtau, tau, w0, cosb,gcos2, ftau_cld, ftau_ray,
-    dtau_og, tau_og, w0_og, cosb_og, 
-    surf_reflect,ubar0, ubar1,cos_theta, F0PI,single_phase, multi_phase,
-    frac_a, frac_b, frac_c, constant_back, constant_forward,
-    toon_coefficients=0,b_top=0):
-    """
-    Computes toon fluxes given tau and everything is 1 dimensional. This is the exact same function 
-    as `get_flux_geom_3d` but is kept separately so we don't have to do unecessary indexing for fast
-    retrievals. 
-    Parameters
-    ----------
-    nlevel : int 
-        Number of levels in the model 
-    wno : array of float 
-        Wave number grid in cm -1 
-    nwno : int 
-        Number of wave points
-    numg : int 
-        Number of Gauss angles 
-    numt : int 
-        Number of Chebyshev angles 
-    DTAU : ndarray of float
-        This is the opacity contained within each individual layer (defined at midpoints of "levels")
-        WITHOUT D-Eddington Correction
-        Dimensions=# layer by # wave
-    TAU : ndarray of float
-        This is the cumulative summed opacity 
-        WITHOUT D-Eddington Correction
-        Dimensions=# level by # wave        
-    W0 : ndarray of float 
-        This is the single scattering albedo, from scattering, clouds, raman, etc 
-        WITHOUT D-Eddington Correction
-        Dimensions=# layer by # wave
-    COSB : ndarray of float 
-        This is the asymmetry factor 
-        WITHOUT D-Eddington Correction
-        Dimensions=# layer by # wave
-    GCOS2 : ndarray of float 
-        Parameter that allows us to directly include Rayleigh scattering 
-        = 0.5*tau_rayleigh/(tau_rayleigh + tau_cloud)
-    ftau_cld : ndarray of float 
-        Fraction of cloud extinction to total 
-        = tau_cloud/(tau_rayleigh + tau_cloud)
-    ftau_ray : ndarray of float 
-        Fraction of rayleigh extinction to total 
-        = tau_rayleigh/(tau_rayleigh + tau_cloud)
-    dtau_og : ndarray of float 
-        This is the opacity contained within each individual layer (defined at midpoints of "levels")
-        WITHOUT the delta eddington correction, if it was specified by user
-        Dimensions=# layer by # wave
-    tau_og : ndarray of float
-        This is the cumulative summed opacity 
-        WITHOUT the delta eddington correction, if it was specified by user
-        Dimensions=# level by # wave    
-    w0_og : ndarray of float 
-        Same as w0 but WITHOUT the delta eddington correction, if it was specified by user  
-    cosb_og : ndarray of float 
-        Same as cosbar buth WITHOUT the delta eddington correction, if it was specified by user
-    surf_reflect : float 
-        Surface reflectivity 
-    ubar0 : ndarray of float 
-        matrix of cosine of the incident angle from geometric.json
-    ubar1 : ndarray of float 
-        matrix of cosine of the observer angles
-    cos_theta : float 
-        Cosine of the phase angle of the planet 
-    F0PI : array 
-        Downward incident solar radiation
-    single_phase : str 
-        Single scattering phase function, default is the two-term henyey-greenstein phase function
-    multi_phase : str 
-        Multiple scattering phase function, defulat is N=2 Legendre polynomial 
-    frac_a : float 
-        (Optional), If using the TTHG phase function. Must specify the functional form for fraction 
-        of forward to back scattering (A + B * gcosb^C)
-    frac_b : float 
-        (Optional), If using the TTHG phase function. Must specify the functional form for fraction 
-        of forward to back scattering (A + B * gcosb^C)
-    frac_c : float 
-        (Optional), If using the TTHG phase function. Must specify the functional form for fraction 
-        of forward to back scattering (A + B * gcosb^C), Default is : 1 - gcosb^2
-    constant_back : float 
-        (Optional), If using the TTHG phase function. Must specify the assymetry of back scatterer. 
-        Remember, the output of A & M code does not separate back and forward scattering.
-    constant_forward : float 
-        (Optional), If using the TTHG phase function. Must specify the assymetry of forward scatterer. 
-        Remember, the output of A & M code does not separate back and forward scattering.
-    toon_coefficients : int     
-        0 for quadrature (default) 1 for eddington
-
-    Returns
-    -------
-    intensity at the top of the atmosphere for all the different ubar1 and ubar2 
-    To Do
-    -----
-    - F0PI Solar flux shouldn't always be 1.. Follow up to make sure that this isn't a bad 
-          hardwiring to solar, despite "relative albedo"
-    """
-    #what we want : intensity at the top as a function of all the different angles
-
-    xint_at_top = zeros((numg, numt, nwno))
-    #intensity = zeros((numg, numt, nlevel, nwno))
-
-    nlayer = nlevel - 1 
-    flux_out = zeros((numg, numt, 2*nlevel, nwno))
-
-    #now define terms of Toon et al 1989 quadrature Table 1 
-    #https://agupubs.onlinelibrary.wiley.com/doi/pdf/10.1029/JD094iD13p16287
-    #see table of terms 
-
-    #terms not dependent on incident angle
-    sq3 = sqrt(3.)
-    if toon_coefficients == 1:#eddington
-        g1  = (7-w0*(4+3*ftau_cld*cosb))/4 #(sq3*0.5)*(2. - w0*(1.+cosb)) #table 1 # 
-        g2  = -(1-w0*(4-3*ftau_cld*cosb))/4 #(sq3*w0*0.5)*(1.-cosb)        #table 1 # 
-    elif toon_coefficients == 0:#quadrature
-        g1  = (sq3*0.5)*(2. - w0*(1.+ftau_cld*cosb)) #table 1 # 
-        g2  = (sq3*w0*0.5)*(1.-ftau_cld*cosb)        #table 1 # 
-
-    lamda = sqrt(g1**2 - g2**2)         #eqn 21
-    gama  = (g1-lamda)/g2               #eqn 22
-
-    #================ START CRAZE LOOP OVER ANGLE #================
-    for ng in range(numg):
-        for nt in range(numt):
-            u1 = abs(ubar1[ng,nt])   #absolute value here becuase naegative u values causes overflow errors in x
-            u0 = abs(ubar0[ng,nt])   #absolute value here becuase naegative u values causes overflow errors in x
-            if toon_coefficients == 1 : #eddington
-                g3  = (2-3*ftau_cld*cosb*u0)/4#0.5*(1.-sq3*cosb*ubar0[ng, nt]) #  #table 1 #ubar has dimensions [gauss angles by tchebyshev angles ]
-            elif toon_coefficients == 0 :#quadrature
-                g3  = 0.5*(1.-sq3*ftau_cld*cosb*u0) #  #table 1 #ubar has dimensions [gauss angles by tchebyshev angles ]
-    
-            # now calculate c_plus and c_minus (equation 23 and 24 toon)
-            g4 = 1.0 - g3
-            denominator = lamda**2 - 1.0/u0**2.0
-
-            #everything but the exponential 
-            a_minus = F0PI*w0* (g4*(g1 + 1.0/u0) +g2*g3 ) / denominator
-            a_plus  = F0PI*w0*(g3*(g1-1.0/u0) +g2*g4) / denominator
-
-            #add in exponential to get full eqn
-            #_up is the terms evaluated at lower optical depths (higher altitudes)
-            #_down is terms evaluated at higher optical depths (lower altitudes)
-            x = exp(-tau[:-1,:]/u0)
-            #x = exp(-tau[:-1,:]/abs(u0))
-            c_minus_up = a_minus*x #CMM1
-            c_plus_up  = a_plus*x #CPM1
-            x = exp(-tau[1:,:]/u0)
-            #x = exp(-tau[1:,:]/abs(u0))
-            c_minus_down = a_minus*x #CM
-            c_plus_down  = a_plus*x #CP
-
-            #calculate exponential terms needed for the tridiagonal rotated layered method
-            exptrm = lamda*dtau
-            #save from overflow 
-            exptrm = slice_gt (exptrm, 35.0) 
-
-            exptrm_positive = exp(exptrm) #EP
-            exptrm_minus = 1.0/exptrm_positive#EM
-
-            #boundary conditions 
-            #b_top = 0.0                                       
-
-            b_surface = 0. + surf_reflect*u0*F0PI*exp(-tau[-1, :]/u0)
-
-            #Now we need the terms for the tridiagonal rotated layered method
-            #if tridiagonal==0:
-            A, B, C, D = setup_tri_diag(nlayer,nwno,  c_plus_up, c_minus_up, 
-                                c_plus_down, c_minus_down, b_top, b_surface, surf_reflect,
-                                 gama, dtau, 
-                                exptrm_positive,  exptrm_minus) 
-
-            #else:
-            #   A_, B_, C_, D_, E_, F_ = setup_pent_diag(nlayer,nwno,  c_plus_up, c_minus_up, 
-            #                       c_plus_down, c_minus_down, b_top, b_surface, surf_reflect,
-            #                        gama, dtau, 
-            #                       exptrm_positive,  exptrm_minus, g1,g2,exptrm,lamda) 
-
-            positive = zeros((nlayer, nwno))
-            negative = zeros((nlayer, nwno))
-            #========================= Start loop over wavelength =========================
-            L = 2*nlayer
-            for w in range(nwno):
-                #coefficient of posive and negative exponential terms 
-                #if tridiagonal==0:
-                X = tri_diag_solve(L, A[:,w], B[:,w], C[:,w], D[:,w])
-                #unmix the coefficients
-                positive[:,w] = X[::2] + X[1::2] 
-                negative[:,w] = X[::2] - X[1::2]
-
-                #else: 
-                #   X = pent_diag_solve(L, A_[:,w], B_[:,w], C_[:,w], D_[:,w], E_[:,w], F_[:,w])
-                    #unmix the coefficients
-                #   positive[:,w] = exptrm_minus[:,w] * (X[::2] + X[1::2])
-                #   negative[:,w] = X[::2] - X[1::2]
-
-            #========================= End loop over wavelength =========================
-
-            #use expression for bottom flux to get the flux_plus and flux_minus at last
-            #bottom layer
-            flux_zero  = positive[-1,:]*exptrm_positive[-1,:] + gama[-1,:]*negative[-1,:]*exptrm_minus[-1,:] + c_plus_down[-1,:]
-            flux_minus  = gama*positive*exptrm_positive + negative*exptrm_minus + c_minus_down
-            flux_plus  = positive*exptrm_positive + gama*negative*exptrm_minus + c_plus_down
-            flux = zeros((2*nlevel, nwno))
-            flux[0,:] = (gama*positive + negative + a_minus)[0,:]
-            flux[1,:] = (positive + gama*negative + a_plus)[0,:]
-            flux[2::2, :] = flux_minus
-            flux[3::2, :] = flux_plus
-            flux_out[ng,nt,:,:] = flux
-
-            xint = zeros((nlevel,nwno))
-            xint[-1,:] = flux_zero/pi
-
-            ################################ BEGIN OPTIONS FOR MULTIPLE SCATTERING####################
-
-            #Legendre polynomials for the Phase function due to multiple scatterers 
-            if multi_phase ==0:#'N=2':
-                #ubar2 is defined to deal with the integration over the second moment of the 
-                #intensity. It is FIT TO PURE RAYLEIGH LIMIT, ~(1/sqrt(3))^(1/2)
-                #this is a decent assumption because our second order legendre polynomial 
-                #is forced to be equal to the rayleigh phase function
-                ubar2 = 0.767  # 
-                multi_plus = (1.0+1.5*ftau_cld*cosb*u1 #!was 3
-                                + gcos2*(3.0*ubar2*ubar2*u1*u1 - 1.0)/2.0)
-                multi_minus = (1.-1.5*ftau_cld*cosb*u1 
-                                + gcos2*(3.0*ubar2*ubar2*u1*u1 - 1.0)/2.0)
-            elif multi_phase ==1:#'N=1':
-                multi_plus = 1.0+1.5*ftau_cld*cosb*u1  
-                multi_minus = 1.-1.5*ftau_cld*cosb*u1
-
-
-            ################################ END OPTIONS FOR MULTIPLE SCATTERING####################
-
-            G=positive*(multi_plus+gama*multi_minus)    *w0
-            H=negative*(gama*multi_plus+multi_minus)    *w0
-            A=(multi_plus*c_plus_up+multi_minus*c_minus_up) *w0
-
-            G=G*0.5/pi
-            H=H*0.5/pi
-            A=A*0.5/pi
-
-            ################################ BEGIN OPTIONS FOR DIRECT SCATTERING####################
-            #define f (fraction of forward to back scattering), 
-            #g_forward (forward asymmetry), g_back (backward asym)
-            #needed for everything except the OTHG
-            if single_phase!=1: 
-                g_forward = constant_forward*cosb_og
-                g_back = constant_back*cosb_og#-
-                f = frac_a + frac_b*g_back**frac_c
-
-            # NOTE ABOUT HG function: we are translating to the frame of the downward propagating beam
-            # Therefore our HG phase function becomes:
-            # p_single=(1-cosb_og**2)/sqrt((1+cosb_og**2+2*cosb_og*cos_theta)**3) 
-            # as opposed to the traditional:
-            # p_single=(1-cosb_og**2)/sqrt((1+cosb_og**2-2*cosb_og*cos_theta)**3) (NOTICE NEGATIVE FROM COS_THETA)
-
-            if single_phase==0:#'cahoy':
-                #Phase function for single scattering albedo frum Solar beam
-                #uses the Two term Henyey-Greenstein function with the additiona rayleigh component 
-                      #first term of TTHG: forward scattering
-                p_single=(f * (1-g_forward**2)
-                                /sqrt((1+cosb_og**2+2*cosb_og*cos_theta)**3) 
-                                #second term of TTHG: backward scattering
-                                +(1-f)*(1-g_back**2)
-                                /sqrt((1+(-cosb_og/2.)**2+2*(-cosb_og/2.)*cos_theta)**3)+
-                                #rayleigh phase function
-                                (gcos2))
-            elif single_phase==1:#'OTHG':
-                p_single=(1-cosb_og**2)/sqrt((1+cosb_og**2+2*cosb_og*cos_theta)**3) 
-            elif single_phase==2:#'TTHG':
-                #Phase function for single scattering albedo frum Solar beam
-                #uses the Two term Henyey-Greenstein function with the additiona rayleigh component 
-                      #first term of TTHG: forward scattering
-                p_single=(f * (1-g_forward**2)
-                                /sqrt((1+g_forward**2+2*g_forward*cos_theta)**3) 
-                                #second term of TTHG: backward scattering
-                                +(1-f)*(1-g_back**2)
-                                /sqrt((1+g_back**2+2*g_back*cos_theta)**3))
-            elif single_phase==3:#'TTHG_ray':
-                #Phase function for single scattering albedo frum Solar beam
-                #uses the Two term Henyey-Greenstein function with the additiona rayleigh component 
-                            #first term of TTHG: forward scattering
-                p_single=(ftau_cld*(f * (1-g_forward**2)
-                                                /sqrt((1+g_forward**2+2*g_forward*cos_theta)**3) 
-                                                #second term of TTHG: backward scattering
-                                                +(1-f)*(1-g_back**2)
-                                                /sqrt((1+g_back**2+2*g_back*cos_theta)**3))+            
-                                #rayleigh phase function
-                                ftau_ray*(0.75*(1+cos_theta**2.0)))
-            
-            #removing single form option from code 
-            #single_form : int 
-            #    form of the phase function can either be written as an 'explicit' (0) henyey greinstein 
-            #    or it can be written as a 'legendre' (1) expansion. Default is 'explicit'=0
-
-            #if single_form==1:
-            #    TAU = tau; DTAU = dtau; W0 = w0
-            #    p_single = 0*p_single
-            #    Pu0 = legP(-u0) # legendre polynomials for -u0
-            #    Pu1 = legP(u1) # legendre polynomials for -u0
-            #    maxterm = 2
-            #    for l in range(maxterm):
-            #        w = (2*l+1) * cosb_og**l
-            #        w_single = (w - (2*l+1)*cosb_og**maxterm) / (1 - cosb_og**maxterm) 
-            #        p_single = p_single + w_single * Pu0[l]*Pu1[l]
-            #else:
-            #    TAU = tau_og; DTAU = dtau_og; W0 = w0_og
-
-            ################################ END OPTIONS FOR DIRECT SCATTERING####################
-
-            single_scat = zeros((nlevel,nwno))
-            multi_scat = zeros((nlevel,nwno))
-            for i in range(nlayer-1,-1,-1):
-                single_scat[i,:] = ((w0_og[i,:]*F0PI/(4.*pi))
-                        *(p_single[i,:])*exp(-tau_og[i,:]/u0)
-                        *(1. - exp(-dtau_og[i,:]*(u0+u1)
-                        /(u0*u1)))*
-                        (u0/(u0+u1)))
-
-                multi_scat[i,:] = (A[i,:]*(1. - exp(-dtau[i,:] *(u0+1*u1)/(u0*u1)))*
-                        (u0/(u0+1*u1))
-                        +G[i,:]*(exp(exptrm[i,:]*1-dtau[i,:]/u1) - 1.0)/(lamda[i,:]*1*u1 - 1.0)
-                        +H[i,:]*(1. - exp(-exptrm[i,:]*1-dtau[i,:]/u1))/(lamda[i,:]*1*u1 + 1.0)
-                        )
-
-                #direct beam
-                xint[i,:] =( xint[i+1,:]*exp(-dtau[i,:]/u1) 
-                        #single scattering albedo from sun beam (from ubar0 to ubar1)
-                        +(w0_og[i,:]*F0PI/(4.*pi))
-                        *(p_single[i,:])*exp(-tau_og[i,:]/u0)
-                        *(1. - exp(-dtau_og[i,:]*(u0+u1)
-                        /(u0*u1)))*
-                        (u0/(u0+u1))
-                        #multiple scattering terms p_single
-                        +A[i,:]*(1. - exp(-dtau[i,:] *(u0+1*u1)/(u0*u1)))*
-                        (u0/(u0+1*u1))
-                        +G[i,:]*(exp(exptrm[i,:]*1-dtau[i,:]/u1) - 1.0)/(lamda[i,:]*1*u1 - 1.0)
-                        +H[i,:]*(1. - exp(-exptrm[i,:]*1-dtau[i,:]/u1))/(lamda[i,:]*1*u1 + 1.0)
-                        )
-
-            xint_at_top[ng,nt,:] = xint[0,:]
-            #intensity[ng,nt,:,:] = xint
-
-    return xint_at_top 
-
-
+@cite('10.1029/JD094iD13p16287', '10.3847/1538-4357/ab1b51', '10.1016/0019-1035(89)90160-7', feature='Reflected light')
 @jit(nopython=True, cache=True)
 def get_reflected_1d(nlevel, wno,nwno, numg,numt, dtau, tau, w0, cosb,gcos2, ftau_cld, ftau_ray,
     dtau_og, tau_og, w0_og, cosb_og, 
@@ -1417,199 +1075,6 @@ def get_reflected_1d(nlevel, wno,nwno, numg,numt, dtau, tau, w0, cosb,gcos2, fta
     return xint_at_top, (flux_minus_all, flux_plus_all, flux_minus_midpt_all, flux_plus_midpt_all )
     
 @jit(nopython=True, cache=True)
-def get_reflected_1d_gfluxv_deprecate(nlevel, wno,nwno, numg,numt, dtau, tau, w0, cosb,
-    surf_reflect,b_top,b_surface,ubar0, F0PI,tridiagonal, delta_approx):
-    """
-    Computes upwelling and downwelling layer and level toon fluxes given tau and everything is 1 dimensional. This is the exact same function 
-    as `GFLUXV.f'.
-    retrievals. 
-    Parameters
-    ----------
-    nlevel : int 
-        Number of levels in the model 
-    wno : array of float 
-        Wave number grid in cm -1 
-    nwno : int 
-        Number of wave points
-    numg : int 
-        Number of Gauss angles 
-    numt : int 
-        Number of Chebyshev angles 
-    DTAU : ndarray of float
-        This is the opacity contained within each individual layer (defined at midpoints of "levels")
-        WITHOUT D-Eddington Correction
-        Dimensions=# layer by # wave
-    TAU : ndarray of float
-        This is the cumulative summed opacity 
-        WITHOUT D-Eddington Correction
-        Dimensions=# level by # wave        
-    W0 : ndarray of float 
-        This is the single scattering albedo, from scattering, clouds, raman, etc 
-        WITHOUT D-Eddington Correction
-        Dimensions=# layer by # wave
-    COSB : ndarray of float 
-        This is the asymmetry factor 
-        WITHOUT D-Eddington Correction
-        Dimensions=# layer by # wave
-    surf_reflect : float 
-        Surface reflectivity
-    b_top : float 
-        Top Boundary Conditions
-    b_surface : float 
-        Surface Boundary Conditions
-    ubar0 : ndarray of float 
-        matrix of cosine of the incident angle from geometric.json
-    F0PI : array 
-        Downward incident solar radiation
-    delta_approx : int 
-        0 for no Delta Approx, 1 for Delta Approx
-    Returns
-    -------
-    intensity at the top of the atmosphere for all the different ubar1 and ubar2 
-    To Do
-    -----
-    - F0PI Solar flux shouldn't always be 1.. Follow up to make sure that this isn't a bad 
-          hardwiring to solar, despite "relative albedo"
-    """
-
-    
-    
-
-    nlayer = nlevel - 1 
-    
-    
-    
-    
-    #### --SM-- formulas from https://arxiv.org/pdf/1904.09355.pdf
-    if delta_approx == 1 :
-        dtau=dtau*(1.-w0*cosb**2)
-        tau[0]=tau[0]*(1.-w0[0]*cosb[0]**2)
-        for i in range(nlayer):
-            tau[i+1]=tau[i]+dtau[i]
-        
-    ##### --SM-- need to correct the tau arrays first and the w0 and cosb arrays later
-        w0=w0*((1.-cosb**2)/(1.-w0*(cosb**2)))
-        cosb=cosb/(1.+cosb)
-        
-    
-    ## --SM-- creating the four outputs
-    flux_minus_all = zeros(shape=(numg, numt,nlevel, nwno)) ## --SM-- level downwelling fluxes
-    flux_plus_all = zeros(shape=(numg, numt, nlevel, nwno)) ## --SM-- level upwelling fluxes
-    flux_minus_midpt_all = zeros(shape=(numg, numt, nlevel, nwno)) ## --SM-- layer downwelling fluxes
-    flux_plus_midpt_all = zeros(shape=(numg, numt, nlevel, nwno))  ## --SM-- layer upwelling fluxes
-    
-    #now define terms of Toon et al 1989 quadrature Table 1 
-    #https://agupubs.onlinelibrary.wiley.com/doi/pdf/10.1029/JD094iD13p16287
-    #see table of terms 
-
-    #terms not dependent on incident angle
-    
-    
-    sq3 = sqrt(3.)
-    g1  = (sq3*0.5)*(2. - w0*(1.+cosb)) #table 1 # (7-w0*(4+3*cosb))/4 #
-    g2  = (sq3*w0*0.5)*(1.-cosb)        #table 1 # -(1-w0*(4-3*cosb))/4 #
-    lamda = sqrt(g1**2 - g2**2)         #eqn 21
-    gama  = (g1-lamda)/g2               #eqn 22
-    
-
-    #================ START CRAZE LOOP OVER ANGLE #================
-    for ng in range(numg):
-        for nt in range(numt):
-  
-            g3  = 0.5*(1.-sq3*cosb*ubar0[ng, nt]) #(2-3*cosb*ubar0[ng,nt])/4#  #table 1 #ubar has dimensions [gauss angles by tchebyshev angles ]
-    
-            # now calculate c_plus and c_minus (equation 23 and 24 toon)
-            g4 = 1.0 - g3
-            denominator = lamda**2 - 1.0/ubar0[ng, nt]**2.0
-
-            #everything but the exponential 
-            a_minus = F0PI*w0* (g4*(g1 + 1.0/ubar0[ng, nt]) +g2*g3 ) / denominator
-            a_plus  = F0PI*w0*(g3*(g1-1.0/ubar0[ng, nt]) +g2*g4) / denominator
-
-            #add in exponential to get full eqn
-            #_up is the terms evaluated at lower optical depths (higher altitudes)
-            #_down is terms evaluated at higher optical depths (lower altitudes)
-            x = exp(-tau[:-1,:]/ubar0[ng, nt])
-            c_minus_up = a_minus*x #CMM1
-            c_plus_up  = a_plus*x #CPM1
-            x = exp(-tau[1:,:]/ubar0[ng, nt])
-            c_minus_down = a_minus*x #CM
-            c_plus_down  = a_plus*x #CP
-
-            #calculate exponential terms needed for the tridiagonal rotated layered method
-            exptrm = lamda*dtau
-            #save from overflow 
-            exptrm = slice_gt (exptrm, 35.0) 
-
-            exptrm_positive = exp(exptrm) #EP
-            exptrm_minus = 1.0/exptrm_positive#EM
-                
-            A, B, C, D = setup_tri_diag(nlayer,nwno,  c_plus_up, c_minus_up, 
-                                c_plus_down, c_minus_down, b_top, b_surface, surf_reflect,
-                                    gama, dtau, 
-                                exptrm_positive,  exptrm_minus) 
-
-            #else:
-            #   A_, B_, C_, D_, E_, F_ = setup_pent_diag(nlayer,nwno,  c_plus_up, c_minus_up, 
-            #                       c_plus_down, c_minus_down, b_top, b_surface, surf_reflect,
-            #                        gama, dtau, 
-            #                       exptrm_positive,  exptrm_minus, g1,g2,exptrm,lamda) 
-
-            positive = zeros(shape=(nlayer, nwno))
-            negative = zeros(shape=(nlayer, nwno))
-            #========================= Start loop over wavelength =========================
-            L = 2*nlayer
-            for w in range(nwno):
-        
-                if tridiagonal==0:
-                    X = tri_diag_solve(L, A[:,w], B[:,w], C[:,w], D[:,w])
-                    #unmix the coefficients
-                    positive[:,w] = X[::2] + X[1::2] 
-                    negative[:,w] = X[::2] - X[1::2]
-    
-            flux_minus=np.zeros(shape=(nlevel,nwno))
-            flux_plus=np.zeros(shape=(nlevel,nwno))
-            flux_minus_midpt = np.zeros(shape=(nlevel,nwno))
-            flux_plus_midpt = np.zeros(shape=(nlevel,nwno))
-            #========================= End loop over wavelength =========================
-    
-            #use expression for bottom flux to get the flux_plus and flux_minus at last
-            #bottom layer
-            flux_minus[:-1, :]  = positive*gama + negative + c_minus_up
-            flux_plus[:-1, :]  = positive + gama*negative + c_plus_up
-            
-            flux_zero_minus  = gama[-1,:]*positive[-1,:]*exptrm_positive[-1,:] + negative[-1,:]*exptrm_minus[-1,:] + c_minus_down[-1,:]
-            flux_zero_plus  = positive[-1,:]*exptrm_positive[-1,:] + gama[-1,:]*negative[-1,:]*exptrm_minus[-1,:] + c_plus_down[-1,:]
-            
-            flux_minus[-1, :], flux_plus[-1, :] = flux_zero_minus, flux_zero_plus 
-            
-            flux_minus = flux_minus + ubar0[ng, nt]*F0PI*exp(-tau/ubar0[ng, nt])
-
-            
-            exptrm_positive_midpt = exp(0.5*exptrm) #EP
-            exptrm_minus_midpt = 1.0/exptrm_positive_midpt#EM
-            
-            taumid=tau[:-1]+0.5*dtau
-            x = exp(-taumid/ubar0[ng, nt])
-            c_plus_mid= a_plus*x
-            c_minus_mid=a_minus*x
-
-            flux_minus_midpt[:-1,:]= gama*positive*exptrm_positive_midpt + negative*exptrm_minus_midpt + c_minus_mid
-            flux_plus_midpt[:-1,:]= positive*exptrm_positive_midpt + gama*negative*exptrm_minus_midpt + c_plus_mid
-            
-            flux_minus_midpt[:-1,:] = flux_minus_midpt[:-1,:] + ubar0[ng, nt]*F0PI*exp(-taumid/ubar0[ng, nt])
-
-            
-            flux_minus_all[ng, nt, :, :]=flux_minus
-            flux_plus_all[ng, nt, :, :]=flux_plus
-            
-
-            flux_minus_midpt_all[ng, nt, :, :]=flux_minus_midpt
-            flux_plus_midpt_all[ng, nt, :, :]=flux_plus_midpt
-    
-    return flux_minus_all, flux_plus_all, flux_minus_midpt_all, flux_plus_midpt_all 
-
-@jit(nopython=True, cache=True)
 def blackbody_integrated(T, wave, dwave):
     """
     This computes the total energey per wavenumber bin needed for the climate calculation 
@@ -1683,9 +1148,10 @@ def blackbody(t,w):
 
     return ((2.0*h*c**2.0)/(w**5.0))*(1.0/(exp((h*c)/outer(t, w*k)) - 1.0)) #* (w*w)
 
+@cite('10.1029/JD094iD13p16287', '10.3847/1538-4357/ab1b51', '10.1006/icar.1998.6071', feature='Thermal emission')
 @jit(nopython=True, cache=True)
 def get_thermal_1d(nlevel, wno,nwno, numg,numt,tlevel, dtau, w0,cosb,plevel, ubar1,
-    surf_reflect, hard_surface, dwno, calc_type):
+    surf_reflect, hard_surface, dwno, integrated_energy, get_lvl_flux=False):
     """
     This function uses the source function method, which is outlined here : 
     https://agupubs.onlinelibrary.wiley.com/doi/pdf/10.1029/JD094iD13p16287
@@ -1737,25 +1203,36 @@ def get_thermal_1d(nlevel, wno,nwno, numg,numt,tlevel, dtau, w0,cosb,plevel, uba
         Surface reflectivity as a function of wavenumber. 
     hard_surface : int
         0 for no hard surface (e.g. Jupiter/Neptune), 1 for hard surface (terrestrial)
-    dwno : int 
-        delta wno needed for climate
-    calc_type : int 
-        0 for spectrum model, 1 for climate solver
+    dwno : numpy.ndarray 
+        Width of each wavenumber bin (cm-1). Only used when integrated_energy=True.
+    integrated_energy : bool
+        False (spectra) uses the monochromatic blackbody at each wavenumber, so fluxes are 
+        per unit wavelength. True (climate and energy balance) uses the blackbody averaged 
+        over each wavenumber bin of width dwno, so fluxes are per unit wavenumber and 
+        flux*dwno is the energy in each bin. 
+    get_lvl_flux : bool
+        (Optional) Default=False computes only the flux at the top, which is much faster 
+        and needs far less memory, and returns the level fluxes as empty arrays. True also 
+        computes and returns the up and down fluxes at every level. 
+        Climate uses integrated_energy=True and get_lvl_flux=True; spectra use both False.
     Returns
     -------
     numpy.ndarray
-        Thermal flux in CGS units (erg/cm3/s) in a matrix that is 
+        Thermal flux in CGS units (erg/cm3/s) in a matrix that is
         numg x numt x nwno
+    tuple
+        flux_minus, flux_plus, flux_minus_mdpt, flux_plus_mdpt, each numg x numt x nlevel x nwno
+        (empty unless get_lvl_flux=True)
     """
-    nlayer = nlevel - 1 #nlayers 
+    nlayer = nlevel - 1 #nlayers
 
     mu1 = 0.5#0.88#0.5 #from Table 1 Toon  
 
     #get matrix of blackbodies 
-    if calc_type == 0: 
-        all_b = blackbody(tlevel, 1/wno) #returns nlevel by nwave   
-    elif calc_type==1:
+    if integrated_energy: 
         all_b = blackbody_integrated(tlevel, wno, dwno)    
+    else: 
+        all_b = blackbody(tlevel, 1/wno) #returns nlevel by nwave   
 
     b0 = all_b[0:-1,:]
     b1 = (all_b[1:,:] - b0) / dtau # eqn 26 toon 89
@@ -1850,304 +1327,103 @@ def get_thermal_1d(nlevel, wno,nwno, numg,numt,tlevel, dtau, w0,cosb,plevel, uba
     alpha1 = 2*pi*(b0+b1*(g1_plus_g2 - mu1)) 
     alpha2 = 2*pi*b1 
     sigma1 = 2*pi*(b0-b1*(g1_plus_g2 - mu1)) 
-    sigma2 = 2*pi*b1 
+    sigma2 = 2*pi*b1
+
+    #================ START CRAZE LOOP OVER ANGLE #================
+    #work through building eqn 55 in toon (tons of bookeeping exponentials)
+    #loops are written per wavelength (scalar) so no temporary arrays are made inside them
+    flux_at_top = zeros((numg, numt, nwno))
+    #Emissivity is 1 - surface reflectivity (surf_reflect can be a number or an array)
+    emissivity = zeros(nwno) + (1.0 - surf_reflect)
+
+    if not get_lvl_flux:
+        #the flux at the top only needs the upward recursion, so skip the downward
+        #fluxes and the level arrays entirely
+        flux_plus_lvl = zeros(nwno) #upward flux at the bottom of the current layer
+        for ng in range(numg):
+            for nt in range(numt):
+                iubar = ubar1[ng,nt]
+                for w in range(nwno):
+                    if hard_surface:
+                        flux_plus_lvl[w] = emissivity[w]*all_b[-1,w] *2*pi  # terrestrial flux /pi = intensity
+                    else:
+                        flux_plus_lvl[w] = ( all_b[-1,w] + b1[-1,w] * iubar)*2*pi #no hard surface
+                for ibot in range(nlayer-1, -1, -1):
+                    for w in range(nwno):
+                        exptrm_angle = exp( - dtau[ibot,w] / iubar)
+                        flux_plus_lvl[w]=(flux_plus_lvl[w]*exptrm_angle+
+                                  (G[ibot,w]/(lamda[ibot,w]*iubar-1.0))*(exptrm_positive[ibot,w]*exptrm_angle-1.0)+
+                                  (H[ibot,w]/(lamda[ibot,w]*iubar+1.0))*(1.0-exptrm_minus[ibot,w] * exptrm_angle)+
+                                  alpha1[ibot,w]*(1.-exptrm_angle)+
+                                  alpha2[ibot,w]*(iubar-(dtau[ibot,w]+iubar)*exptrm_angle) )
+                #upward flux at the top level (not the top-layer midpoint)
+                for w in range(nwno):
+                    flux_at_top[ng,nt,w] = flux_plus_lvl[w]
+        empty = zeros((0, 0, 0, 0))
+        return flux_at_top , (empty, empty, empty, empty)
 
     flux_minus = zeros((numg, numt,nlevel,nwno))
     flux_plus = zeros((numg, numt,nlevel,nwno))
     flux_minus_mdpt = zeros((numg, numt,nlevel,nwno))
     flux_plus_mdpt = zeros((numg, numt,nlevel,nwno))
 
-    exptrm_positive_mdpt = exp(0.5*exptrm) 
-    exptrm_minus_mdpt = 1/exptrm_positive_mdpt 
+    exptrm_positive_mdpt = exp(0.5*exptrm)
+    exptrm_minus_mdpt = 1/exptrm_positive_mdpt
 
-    #================ START CRAZE LOOP OVER ANGLE #================
-    flux_at_top = zeros((numg, numt, nwno))
-    flux_down = zeros((numg, numt, nwno))
+    #angle dependent exponentials, refilled for each angle
+    exptrm_angle = zeros((nlayer, nwno))
+    exptrm_angle_mdpt = zeros((nlayer, nwno))
 
-    #work through building eqn 55 in toon (tons of bookeeping exponentials)
     for ng in range(numg):
-        for nt in range(numt): 
+        for nt in range(numt):
 
             iubar = ubar1[ng,nt]
 
-            if hard_surface:
-                emissivity = 1.0 - surf_reflect #Emissivity is 1 - surface reflectivity
-                flux_plus[ng,nt,-1,:] = emissivity*all_b[-1,:] *2*pi  # terrestrial flux /pi = intensity
-            else:
-                flux_plus[ng,nt,-1,:] = ( all_b[-1,:] + b1[-1,:] * iubar)*2*pi #no hard surface   
-                
-            flux_minus[ng,nt,0,:] = (1 - exp(-tau_top / iubar)) * all_b[0,:] *2*pi
-            
-            exptrm_angle = exp( - dtau / iubar)
-            exptrm_angle_mdpt = exp( -0.5 * dtau / iubar) 
+            for w in range(nwno):
+                if hard_surface:
+                    flux_plus[ng,nt,-1,w] = emissivity[w]*all_b[-1,w] *2*pi  # terrestrial flux /pi = intensity
+                else:
+                    flux_plus[ng,nt,-1,w] = ( all_b[-1,w] + b1[-1,w] * iubar)*2*pi #no hard surface
+                flux_minus[ng,nt,0,w] = (1 - exp(-tau_top[w] / iubar)) * all_b[0,w] *2*pi
+
+            for i in range(nlayer):
+                for w in range(nwno):
+                    exptrm_angle[i,w] = exp( - dtau[i,w] / iubar)
+                    exptrm_angle_mdpt[i,w] = exp( -0.5 * dtau[i,w] / iubar)
 
             for itop in range(nlayer):
-
-                #disbanning this for now because we dont need it in the thermal emission code
-                flux_minus[ng,nt,itop+1,:]=(flux_minus[ng,nt,itop,:]*exptrm_angle[itop,:]+
-                                     (J[itop,:]/(lamda[itop,:]*iubar+1.0))*(exptrm_positive[itop,:]-exptrm_angle[itop,:])+
-                                     (K[itop,:]/(lamda[itop,:]*iubar-1.0))*(exptrm_angle[itop,:]-exptrm_minus[itop,:])+
-                                     sigma1[itop,:]*(1.-exptrm_angle[itop,:])+
-                                     sigma2[itop,:]*(iubar*exptrm_angle[itop,:]+dtau[itop,:]-iubar) )
-
-                flux_minus_mdpt[ng,nt,itop,:]=(flux_minus[ng,nt,itop,:]*exptrm_angle_mdpt[itop,:]+
-                                        (J[itop,:]/(lamda[itop,:]*iubar+1.0))*(exptrm_positive_mdpt[itop,:]-exptrm_angle_mdpt[itop,:])+
-                                        (K[itop,:]/(-lamda[itop,:]*iubar+1.0))*(exptrm_minus_mdpt[itop,:]-exptrm_angle_mdpt[itop,:])+
-                                        sigma1[itop,:]*(1.-exptrm_angle_mdpt[itop,:])+
-                                        sigma2[itop,:]*(iubar*exptrm_angle_mdpt[itop,:]+0.5*dtau[itop,:]-iubar))
-
                 ibot=nlayer-1-itop
+                for w in range(nwno):
+                    flux_minus[ng,nt,itop+1,w]=(flux_minus[ng,nt,itop,w]*exptrm_angle[itop,w]+
+                                     (J[itop,w]/(lamda[itop,w]*iubar+1.0))*(exptrm_positive[itop,w]-exptrm_angle[itop,w])+
+                                     (K[itop,w]/(lamda[itop,w]*iubar-1.0))*(exptrm_angle[itop,w]-exptrm_minus[itop,w])+
+                                     sigma1[itop,w]*(1.-exptrm_angle[itop,w])+
+                                     sigma2[itop,w]*(iubar*exptrm_angle[itop,w]+dtau[itop,w]-iubar) )
 
-                flux_plus[ng,nt,ibot,:]=(flux_plus[ng,nt,ibot+1,:]*exptrm_angle[ibot,:]+
-                                  (G[ibot,:]/(lamda[ibot,:]*iubar-1.0))*(exptrm_positive[ibot,:]*exptrm_angle[ibot,:]-1.0)+
-                                  (H[ibot,:]/(lamda[ibot,:]*iubar+1.0))*(1.0-exptrm_minus[ibot,:] * exptrm_angle[ibot,:])+
-                                  alpha1[ibot,:]*(1.-exptrm_angle[ibot,:])+
-                                  alpha2[ibot,:]*(iubar-(dtau[ibot,:]+iubar)*exptrm_angle[ibot,:]) )
+                    flux_minus_mdpt[ng,nt,itop,w]=(flux_minus[ng,nt,itop,w]*exptrm_angle_mdpt[itop,w]+
+                                        (J[itop,w]/(lamda[itop,w]*iubar+1.0))*(exptrm_positive_mdpt[itop,w]-exptrm_angle_mdpt[itop,w])+
+                                        (K[itop,w]/(-lamda[itop,w]*iubar+1.0))*(exptrm_minus_mdpt[itop,w]-exptrm_angle_mdpt[itop,w])+
+                                        sigma1[itop,w]*(1.-exptrm_angle_mdpt[itop,w])+
+                                        sigma2[itop,w]*(iubar*exptrm_angle_mdpt[itop,w]+0.5*dtau[itop,w]-iubar))
 
-                flux_plus_mdpt[ng,nt,ibot,:]=(flux_plus[ng,nt,ibot+1,:]*exptrm_angle_mdpt[ibot,:]+
-                                       (G[ibot,:]/(lamda[ibot,:]*iubar-1.0))*(exptrm_positive[ibot,:]*exptrm_angle_mdpt[ibot,:]-exptrm_positive_mdpt[ibot,:])-
-                                       (H[ibot,:]/(lamda[ibot,:]*iubar+1.0))*(exptrm_minus[ibot,:]*exptrm_angle_mdpt[ibot,:]-exptrm_minus_mdpt[ibot,:])+
-                                       alpha1[ibot,:]*(1.-exptrm_angle_mdpt[ibot,:])+
-                                       alpha2[ibot,:]*(iubar+0.5*dtau[ibot,:]-(dtau[ibot,:]+iubar)*exptrm_angle_mdpt[ibot,:])  )
+                    flux_plus[ng,nt,ibot,w]=(flux_plus[ng,nt,ibot+1,w]*exptrm_angle[ibot,w]+
+                                  (G[ibot,w]/(lamda[ibot,w]*iubar-1.0))*(exptrm_positive[ibot,w]*exptrm_angle[ibot,w]-1.0)+
+                                  (H[ibot,w]/(lamda[ibot,w]*iubar+1.0))*(1.0-exptrm_minus[ibot,w] * exptrm_angle[ibot,w])+
+                                  alpha1[ibot,w]*(1.-exptrm_angle[ibot,w])+
+                                  alpha2[ibot,w]*(iubar-(dtau[ibot,w]+iubar)*exptrm_angle[ibot,w]) )
 
+                    flux_plus_mdpt[ng,nt,ibot,w]=(flux_plus[ng,nt,ibot+1,w]*exptrm_angle_mdpt[ibot,w]+
+                                       (G[ibot,w]/(lamda[ibot,w]*iubar-1.0))*(exptrm_positive[ibot,w]*exptrm_angle_mdpt[ibot,w]-exptrm_positive_mdpt[ibot,w])-
+                                       (H[ibot,w]/(lamda[ibot,w]*iubar+1.0))*(exptrm_minus[ibot,w]*exptrm_angle_mdpt[ibot,w]-exptrm_minus_mdpt[ibot,w])+
+                                       alpha1[ibot,w]*(1.-exptrm_angle_mdpt[ibot,w])+
+                                       alpha2[ibot,w]*(iubar+0.5*dtau[ibot,w]-(dtau[ibot,w]+iubar)*exptrm_angle_mdpt[ibot,w])  )
 
-            flux_at_top[ng,nt,:] = flux_plus_mdpt[ng,nt,0,:] #nlevel by nwno 
+            for w in range(nwno):
+                flux_at_top[ng,nt,w] = flux_plus[ng,nt,0,w] #upward flux at the top level (not the top-layer midpoint)
 
     return flux_at_top , (flux_minus, flux_plus, flux_minus_mdpt, flux_plus_mdpt)
 
-@jit(nopython=True, cache=True)
-def get_thermal_1d_deprecate(nlevel, wno,nwno, numg,numt,tlevel, dtau, w0,cosb,plevel, ubar1,
-    surf_reflect, hard_surface, tridiagonal):
-    """
-    This function uses the source function method, which is outlined here : 
-    https://agupubs.onlinelibrary.wiley.com/doi/pdf/10.1029/JD094iD13p16287
-    
-    The result of this routine is the top of the atmosphere thermal flux as 
-    a function of gauss and chebychev points accross the disk. 
-    Everything here is in CGS units:
-    Fluxes - erg/s/cm^3
-    Temperature - K 
-    Wave grid - cm-1
-    Pressure ; dyne/cm2
-    Reminder: Flux = pi * Intensity, so if you are trying to compare the result of this with 
-    a black body you will need to compare with pi * BB !
-    Parameters
-    ----------
-    nlevel : int 
-        Number of levels which occur at the grid points (not to be confused with layers which are
-        mid points)
-    wno : numpy.ndarray
-        Wavenumber grid in inverse cm 
-    nwno : int 
-        Number of wavenumber points 
-    numg : int 
-        Number of gauss points (think longitude points)
-    numt : int 
-        Number of chebychev points (think latitude points)
-    tlevel : numpy.ndarray
-        Temperature as a function of level (not layer)
-    dtau : numpy.ndarray
-        This is a matrix of nlayer by nwave. This describes the per layer optical depth. 
-    w0 : numpy.ndarray
-        This is a matrix of nlayer by nwave. This describes the single scattering albedo of 
-        the atmosphere. Note this is free of any Raman scattering or any d-eddington correction 
-        that is sometimes included in reflected light calculations.
-    cosb : numpy.ndarray
-        This is a matrix of nlayer by nwave. This describes the asymmetry of the 
-        atmosphere. Note this is free of any Raman scattering or any d-eddington correction 
-        that is sometimes included in reflected light calculations.
-    plevel : numpy.ndarray
-        Pressure for each level (not layer, which is midpoints). CGS units (dyne/cm2)
-    ubar1 : numpy.ndarray
-        This is a matrix of ng by nt. This describes the outgoing incident angles and is generally
-        computed in `picaso.disco`
-    surf_reflect : numpy.ndarray    
-        Surface reflectivity as a function of wavenumber. 
-    hard_surface : int
-        0 for no hard surface (e.g. Jupiter/Neptune), 1 for hard surface (terrestrial)
-    tridiagonal : int 
-        0 for tridiagonal, 1 for pentadiagonal
-    Returns
-    -------
-    numpy.ndarray
-        Thermal flux in CGS units (erg/cm3/s) in a matrix that is 
-        numg x numt x nwno
-    """
-    nlayer = nlevel - 1 #nlayers 
-    #flux_out = zeros((numg, numt, 2*nlevel, nwno))
-
-    mu1 = 0.5#0.88#0.5 #from Table 1 Toon  
-
-    #get matrix of blackbodies 
-    all_b = blackbody(tlevel, 1/wno) #returns nlevel by nwave   
-    b0 = all_b[0:-1,:]
-    b1 = (all_b[1:,:] - b0) / dtau # eqn 26 toon 89
-
-    #hemispheric mean parameters from Tabe 1 toon 
-    g1 = 2.0 - w0*(1+cosb); g2 = w0*(1-cosb)
-
-    alpha = sqrt( (1.-w0) / (1.-w0*cosb) )
-    lamda = sqrt(g1**2 - g2**2) #eqn 21 toon 
-    gama = (g1-lamda)/g2 # #eqn 22 toon
-    
-    g1_plus_g2 = 1.0/(g1+g2) #second half of eqn.27
-
-    #same as with reflected light, compute c_plus and c_minus 
-    #these are eqns 27a & b in Toon89
-    #_ups are evaluated at lower optical depth, TOA
-    #_dows are evaluated at higher optical depth, bottom of atmosphere
-    c_plus_up = 2*pi*mu1*(b0 + b1* g1_plus_g2) 
-    c_minus_up = 2*pi*mu1*(b0 - b1* g1_plus_g2)
-    #NOTE: to keep consistent with Toon, we keep these 2pis here. However, 
-    #in 3d cases where we no long assume azimuthal symmetry, we divide out 
-    #by 2pi when we multiply out the weights as seen in disco.compress_thermal 
-
-    c_plus_down = 2*pi*mu1*(b0 + b1 * dtau + b1 * g1_plus_g2) 
-    c_minus_down = 2*pi*mu1*(b0 + b1 * dtau - b1 * g1_plus_g2)
-
-
-
-    #calculate exponential terms needed for the tridiagonal rotated layered method
-    exptrm = lamda*dtau
-    #save from overflow 
-    exptrm = slice_gt (exptrm, 35.0) 
-
-    exptrm_positive = exp(exptrm) 
-    exptrm_minus = 1.0/exptrm_positive
-
-    #for flux heating calculations, the energy balance solver 
-    #does not like a fixed zero at the TOA. 
-    #to avoid a discontinuous kink at the last atmospher
-    #layer we create this "fake" boundary condition
-    #we imagine that the atmosphere continus up at an isothermal T and that 
-    #there is optical depth from above the top to infinity 
-    tau_top = dtau[0,:]*plevel[0]/(plevel[1]-plevel[0]) #tried this.. no luck*exp(-1)# #tautop=dtau[0]*np.exp(-1)
-    b_top = (1.0 - exp(-tau_top / mu1 )) * all_b[0,:] * pi #  Btop=(1.-np.exp(-tautop/ubari))*B[0]
-    #print('hard_surface=',hard_surface)
-    if hard_surface:
-        b_surface = all_b[-1,:]*pi #for terrestrial, hard surface  
-    else: 
-        b_surface= (all_b[-1,:] + b1[-1,:]*mu1)*pi #(for non terrestrial)
-
-    #Now we need the terms for the tridiagonal rotated layered method
-    if tridiagonal==0:
-        A, B, C, D = setup_tri_diag(nlayer,nwno,  c_plus_up, c_minus_up, 
-                            c_plus_down, c_minus_down, b_top, b_surface, surf_reflect,
-                             gama, dtau, 
-                            exptrm_positive,  exptrm_minus) 
-    #else:
-    #   A_, B_, C_, D_, E_, F_ = setup_pent_diag(nlayer,nwno,  c_plus_up, c_minus_up, 
-    #                       c_plus_down, c_minus_down, b_top, b_surface, surf_reflect,
-    #                        gama, dtau, 
-    #                       exptrm_positive,  exptrm_minus, g1,g2,exptrm,lamda) 
-    positive = zeros((nlayer, nwno))
-    negative = zeros((nlayer, nwno))
-    #========================= Start loop over wavelength =========================
-    L = nlayer+nlayer
-    for w in range(nwno):
-        #coefficient of posive and negative exponential terms 
-        if tridiagonal==0:
-            X = tri_diag_solve(L, A[:,w], B[:,w], C[:,w], D[:,w])
-            #unmix the coefficients
-            positive[:,w] = X[::2] + X[1::2] #Y1+Y2 in toon (table 3)
-            negative[:,w] = X[::2] - X[1::2] #Y1-Y2 in toon (table 3)
-        #else:
-        #   X = pent_diag_solve(L, A_[:,w], B_[:,w], C_[:,w], D_[:,w], E_[:,w], F_[:,w])
-        #   positive[:,w] = exptrm_minus[:,w] * (X[::2] + X[1::2])
-        #   negative[:,w] = X[::2] - X[1::2]
-
-    #if you stop here this is regular ole 2 stream 
-    f_up = (positive * exptrm_positive + gama * negative * exptrm_minus + c_plus_up)
-    #flux_minus  = gama*positive*exptrm_positive + negative*exptrm_minus + c_minus_down
-    #flux_plus  = positive*exptrm_positive + gama*negative*exptrm_minus + c_plus_down
-    #flux = zeros((2*nlevel, nwno))
-    #flux[0,:] = (gama*positive + negative + c_minus_down)[0,:]
-    #flux[1,:] = (positive + gama*negative + c_plus_down)[0,:]
-    #flux[2::2, :] = flux_minus
-    #flux[3::2, :] = flux_plus
-
-
-    #calculate everyting from Table 3 toon
-    #from here forward is source function technique in toon
-    G = (1/mu1 - lamda)*positive     
-    H = gama*(lamda + 1/mu1)*negative 
-    J = gama*(lamda + 1/mu1)*positive 
-    K = (1/mu1 - lamda)*negative     
-    alpha1 = 2*pi*(b0+b1*(g1_plus_g2 - mu1)) 
-    alpha2 = 2*pi*b1 
-    sigma1 = 2*pi*(b0-b1*(g1_plus_g2 - mu1)) 
-    sigma2 = 2*pi*b1 
-
-    int_minus = zeros((nlevel,nwno))
-    int_plus = zeros((nlevel,nwno))
-    int_minus_mdpt = zeros((nlevel,nwno))
-    int_plus_mdpt = zeros((nlevel,nwno))
-    #intensity = zeros((numg, numt, nlevel, nwno))
-
-    exptrm_positive_mdpt = exp(0.5*exptrm) 
-    exptrm_minus_mdpt = 1/exptrm_positive_mdpt 
-
-    #================ START CRAZE LOOP OVER ANGLE #================
-    int_at_top = zeros((numg, numt, nwno)) #get intensity 
-    int_down = zeros((numg, numt, nwno))
-
-    #work through building eqn 55 in toon (tons of bookeeping exponentials)
-    for ng in range(numg):
-        for nt in range(numt): 
-            #flux_out[ng,nt,:,:] = flux
-
-            iubar = ubar1[ng,nt]
-
-            #intensity boundary conditions
-            if hard_surface:
-                int_plus[-1,:] = all_b[-1,:] *2*pi  # terrestrial flux /pi = intensity
-            else:
-                int_plus[-1,:] = ( all_b[-1,:] + b1[-1,:] * iubar)*2*pi #no hard surface   
-
-            int_minus[0,:] =  (1 - exp(-tau_top / iubar)) * all_b[0,:] *2*pi
-            
-            exptrm_angle = exp( - dtau / iubar)
-            exptrm_angle_mdpt = exp( -0.5 * dtau / iubar) 
-
-            for itop in range(nlayer):
-
-                #disbanning this for now because we dont need it in the thermal emission code
-                #EQN 56,toon
-                int_minus[itop+1,:]=(int_minus[itop,:]*exptrm_angle[itop,:]+
-                                     (J[itop,:]/(lamda[itop,:]*iubar+1.0))*(exptrm_positive[itop,:]-exptrm_angle[itop,:])+
-                                     (K[itop,:]/(lamda[itop,:]*iubar-1.0))*(exptrm_angle[itop,:]-exptrm_minus[itop,:])+
-                                     sigma1[itop,:]*(1.-exptrm_angle[itop,:])+
-                                     sigma2[itop,:]*(iubar*exptrm_angle[itop,:]+dtau[itop,:]-iubar) )
-
-                int_minus_mdpt[itop,:]=(int_minus[itop,:]*exptrm_angle_mdpt[itop,:]+
-                                        (J[itop,:]/(lamda[itop,:]*iubar+1.0))*(exptrm_positive_mdpt[itop,:]-exptrm_angle_mdpt[itop,:])+
-                                        (K[itop,:]/(-lamda[itop,:]*iubar+1.0))*(exptrm_minus_mdpt[itop,:]-exptrm_angle_mdpt[itop,:])+
-                                        sigma1[itop,:]*(1.-exptrm_angle_mdpt[itop,:])+
-                                        sigma2[itop,:]*(iubar*exptrm_angle_mdpt[itop,:]+0.5*dtau[itop,:]-iubar))
-
-                ibot=nlayer-1-itop
-                #EQN 55,toon
-                int_plus[ibot,:]=(int_plus[ibot+1,:]*exptrm_angle[ibot,:]+
-                                  (G[ibot,:]/(lamda[ibot,:]*iubar-1.0))*(exptrm_positive[ibot,:]*exptrm_angle[ibot,:]-1.0)+
-                                  (H[ibot,:]/(lamda[ibot,:]*iubar+1.0))*(1.0-exptrm_minus[ibot,:] * exptrm_angle[ibot,:])+
-                                  alpha1[ibot,:]*(1.-exptrm_angle[ibot,:])+
-                                  alpha2[ibot,:]*(iubar-(dtau[ibot,:]+iubar)*exptrm_angle[ibot,:]) )
-
-                int_plus_mdpt[ibot,:]=(int_plus[ibot+1,:]*exptrm_angle_mdpt[ibot,:]+
-                                       (G[ibot,:]/(lamda[ibot,:]*iubar-1.0))*(exptrm_positive[ibot,:]*exptrm_angle_mdpt[ibot,:]-exptrm_positive_mdpt[ibot,:])-
-                                       (H[ibot,:]/(lamda[ibot,:]*iubar+1.0))*(exptrm_minus[ibot,:]*exptrm_angle_mdpt[ibot,:]-exptrm_minus_mdpt[ibot,:])+
-                                       alpha1[ibot,:]*(1.-exptrm_angle_mdpt[ibot,:])+
-                                       alpha2[ibot,:]*(iubar+0.5*dtau[ibot,:]-(dtau[ibot,:]+iubar)*exptrm_angle_mdpt[ibot,:])  )
-
-            int_at_top[ng,nt,:] = int_plus_mdpt[0,:] #nlevel by nwno 
-            #intensity[ng,nt,:,:] = int_plus
-
-            #to get the convective heat flux 
-            #flux_minus_mdpt_disco[ng,nt,:,:] = flux_minus_mdpt #nlevel by nwno
-            #flux_plus_mdpt_disco[ng,nt,:,:] = int_plus_mdpt #nlevel by nwno
-
-    return int_at_top #, intensity, flux_out #, int_down# numg x numt x nwno
-
+@cite('10.1029/JD094iD13p16287', '10.3847/1538-4357/ac658c', feature='Thermal emission (3D)')
 @jit(nopython=True, cache=True)
 def get_thermal_3d(nlevel, wno,nwno, numg,numt,tlevel_3d, dtau_3d, w0_3d,cosb_3d,plevel_3d, ubar1,
     surf_reflect, hard_surface):
@@ -2350,238 +1626,12 @@ def get_thermal_3d(nlevel, wno,nwno, numg,numt,tlevel_3d, dtau_3d, w0_3d,cosb_3d
                                        alpha1[ibot,:]*(1.-exptrm_angle_mdpt[ibot,:])+
                                        alpha2[ibot,:]*(ubar1[ng,nt]+0.5*dtau[ibot,:]-(dtau[ibot,:]+ubar1[ng,nt])*exptrm_angle_mdpt[ibot,:])  )
 
-            int_at_top[ng,nt,:] = int_plus_mdpt[0,:] #nlevel by nwno
+            int_at_top[ng,nt,:] = int_plus[0,:] #upward intensity at the top level (not the top-layer midpoint)
             #int_down[ng,nt,:] = int_minus_mdpt[0,:] #nlevel by nwno, Dont really need to compute this for now
 
     return int_at_top #, int_down# numg x numt x nwno
 
-@jit(nopython=True, cache=True)
-def get_thermal_1d_gfluxi_deprecate(nlevel, wno,nwno, numg,numt,tlevel, dtau, w0,cosb,plevel, ubar1,surf_reflect,ugauss_angles,ugauss_weights, tridiagonal, calc_type ,dwno): 
-    #bb , y2, tp, tmin, tmax):
-    """
-    This function uses the source function method, which is outlined here : 
-    https://agupubs.onlinelibrary.wiley.com/doi/pdf/10.1029/JD094iD13p16287
-    
-    The result of this routine is the top of the atmosphere thermal flux as 
-    a function of gauss and chebychev points accross the disk. 
-    Everything here is in CGS units:
-    Fluxes - erg/s/cm^3
-    Temperature - K 
-    Wave grid - cm-1
-    Pressure ; dyne/cm2
-    Reminder: Flux = pi * Intensity, so if you are trying to compare the result of this with 
-    a black body you will need to compare with pi * BB !
-    Parameters
-    ----------
-    nlevel : int 
-        Number of levels which occur at the grid points (not to be confused with layers which are
-        mid points)
-    wno : numpy.ndarray
-        Wavenumber grid in inverse cm 
-    nwno : int 
-        Number of wavenumber points 
-    numg : int 
-        Number of gauss points (think longitude points)
-    numt : int 
-        Number of chebychev points (think latitude points)
-    tlevel : numpy.ndarray
-        Temperature as a function of level (not layer)
-    dtau : numpy.ndarray
-        This is a matrix of nlayer by nwave. This describes the per layer optical depth. 
-    w0 : numpy.ndarray
-        This is a matrix of nlayer by nwave. This describes the single scattering albedo of 
-        the atmosphere. Note this is free of any Raman scattering or any d-eddington correction 
-        that is sometimes included in reflected light calculations.
-    cosb : numpy.ndarray
-        This is a matrix of nlayer by nwave. This describes the asymmetry of the 
-        atmosphere. Note this is free of any Raman scattering or any d-eddington correction 
-        that is sometimes included in reflected light calculations.
-    plevel : numpy.ndarray
-        Pressure for each level (not layer, which is midpoints). CGS units (dyne/cm2)
-    ubar1 : numpy.ndarray
-        This is a matrix of ng by nt. This describes the outgoing incident angles and is generally
-        computed in `picaso.disco`
-    surf_reflect : numpy.ndarray    
-        Surface reflectivity as a function of wavenumber. 
-    tridiagonal : int 
-        0 for tridiagonal, 1 for pentadiagonal
-    calc_type : int 
-        0 for outgoing flux at top level output, 1 for upward and downward layer and level flux outputs
-    Returns
-    -------
-    numpy.ndarray
-        Thermal flux in CGS units (erg/cm3/s) in a matrix that is 
-        numg x numt x nwno if calc_type=0
-    
-    numpy.ndarray, numpy.ndarray, numpy.ndarray, numpy.ndarray
-        Thermal flux in CGS units (erg/cm3/s) in four matrices if calc_type=0: that is 
-        level downward flux and level upward flux numg x numt x nlevel x nwno and then
-        layer downward flux and layer upward flux numg x numt x nlayer x nwno  
-    """
-    nlayer = nlevel - 1 #nlayers 
-    
-
-    # Initialising Output Arrays
-    #flux_at_top = zeros((numg, numt, nwno)) # output when calc_type=0
-    # outputs when calc_type =1
-    flux_minus_all = zeros((nlevel, nwno)) ## level downwelling fluxes
-    flux_plus_all = zeros(( nlevel, nwno)) ## level upwelling fluxes
-    flux_minus_midpt_all = zeros(( nlevel, nwno)) ##  layer downwelling fluxes
-    flux_plus_midpt_all = zeros(( nlevel, nwno))  ## layer upwelling fluxes
-
-    mu1 = 0.5#0.88#0.5 #from Table 1 Toon  
-    twopi = 2*pi#+pi #NEB REMOVING A PI FROM HERE BECAUSE WE ASSUME NO SYMMETRY!  ############
-
-    #get matrix of blackbodies 
-    #all_b = blackbody_climate_deprecate(wno, tlevel, bb, y2, tp, tmin, tmax) #returns nlevel by nwave 
-    all_b = blackbody_integrated(tlevel, wno, dwno)
-
-    b0 = all_b[0:-1,:]
-    b1 = (all_b[1:,:] - b0) / dtau # eqn 26 toon 89
-
-    #if dtau is less than 1e-6 set b1 to zero 
-    #neb-was in fortran but doesnt look needed, keep for now
-    #b1 = slice_lt_cond(b1, dtau, 1e-6, 0.0)
-    #b0 = slice_lt_cond_arr(b0, dtau, 1e-6, all_b)
-
-    #hemispheric mean parameters from Tabe 1 toon 
-    alpha = sqrt( (1.-w0) / (1.-w0*cosb) )
-    lamda = alpha*(1.-w0*cosb)/mu1 #eqn 21 toon
-    gama = (1.-alpha)/(1.+alpha) #eqn 22 toon
-    g1_plus_g2 = mu1/(1.-w0*cosb) #effectively 1/(gamma1 + gamma2) .. second half of eqn.27
-
-    #same as with reflected light, compute c_plus and c_minus 
-    #these are eqns 27a & b in Toon89
-    #_ups are evaluated at lower optical depth, TOA
-    #_dows are evaluated at higher optical depth, bottom of atmosphere
-    c_plus_up = b0 + b1* g1_plus_g2
-    c_minus_up = b0 - b1* g1_plus_g2
-
-    c_plus_down = b0 + b1 * dtau + b1 * g1_plus_g2 
-    c_minus_down = b0 + b1 * dtau - b1 * g1_plus_g2
-
-    #calculate exponential terms needed for the tridiagonal rotated layered method
-    exptrm = lamda*dtau
-    #save from overflow 
-    exptrm = slice_gt (exptrm, 35.0) 
-
-    exptrm_positive = exp(exptrm) 
-    exptrm_minus = 1.0/exptrm_positive
-
-    #*
-    tau_top = dtau[0,:]*plevel[0]/(plevel[1]-plevel[0]) #tried this.. no luck*exp(-1)# #tautop=dtau[0]*np.exp(-1)
-    b_top = (1.0 - exp(-tau_top / mu1 )) * all_b[0,:]  # Btop=(1.-np.exp(-tautop/ubari))*B[0]
-    #b_surface = all_b[-1,:] #for terrestrial, hard surface  
-    b_surface=all_b[-1,:] + b1[-1,:]*mu1 #(for non terrestrial)
-
-    #Now we need the terms for the tridiagonal rotated layered method
-    if tridiagonal==0:
-        A, B, C, D = setup_tri_diag(nlayer,nwno,  c_plus_up, c_minus_up, 
-                            c_plus_down, c_minus_down, b_top, b_surface, surf_reflect,
-                             gama, dtau, 
-                            exptrm_positive,  exptrm_minus) 
-    #else:
-    #   A_, B_, C_, D_, E_, F_ = setup_pent_diag(nlayer,nwno,  c_plus_up, c_minus_up, 
-    #                       c_plus_down, c_minus_down, b_top, b_surface, surf_reflect,
-    #                        gama, dtau, 
-    #                       exptrm_positive,  exptrm_minus, g1,g2,exptrm,lamda) 
-    positive = zeros((nlayer, nwno))
-    negative = zeros((nlayer, nwno))
-    #========================= Start loop over wavelength =========================
-    L = nlayer+nlayer
-    for w in range(nwno):
-        #coefficient of posive and negative exponential terms 
-        if tridiagonal==0:
-            X = tri_diag_solve(L, A[:,w], B[:,w], C[:,w], D[:,w])
-            #unmix the coefficients
-            positive[:,w] = X[::2] + X[1::2] 
-            negative[:,w] = X[::2] - X[1::2]
-        #else:
-        #   X = pent_diag_solve(L, A_[:,w], B_[:,w], C_[:,w], D_[:,w], E_[:,w], F_[:,w])
-        #   positive[:,w] = exptrm_minus[:,w] * (X[::2] + X[1::2])
-        #   negative[:,w] = X[::2] - X[1::2]
-
-    #if you stop here this is regular ole 2 stream
-    f_up = pi*(positive * exptrm_positive + gama * negative * exptrm_minus + c_plus_up)
-
-
-    #calculate everyting from Table 3 toon
-    alphax = ((1.0-w0)/(1.0-w0*cosb))**0.5
-    G = twopi*w0*positive*(1.0+cosb*alphax)/(1.0+alphax)#
-    H = twopi*w0*negative*(1.0-cosb*alphax)/(1.0+alphax)#
-    J = twopi*w0*positive*(1.0-cosb*alphax)/(1.0+alphax)#
-    K = twopi*w0*negative*(1.0+cosb*alphax)/(1.0+alphax)#
-    alpha1 = twopi*(b0+ b1*(mu1*w0*cosb/(1.0-w0*cosb)))
-    alpha2 = twopi*b1
-    sigma1 = twopi*(b0- b1*(mu1*w0*cosb/(1.0-w0*cosb)))
-    sigma2 = twopi*b1
-
-    flux_minus = zeros((nlevel,nwno))
-    flux_plus = zeros((nlevel,nwno))
-    flux_minus_mdpt = zeros((nlevel,nwno))
-    flux_plus_mdpt = zeros((nlevel,nwno))
-
-    exptrm_positive_mdpt = exp(0.5*exptrm) 
-    exptrm_minus_mdpt = 1/exptrm_positive_mdpt 
-
-    #================ START CRAZE LOOP OVER ANGLE #================
-    
-    
-
-    #work through building eqn 55 in toon (tons of bookeeping exponentials)
-    #for ng in range(numg):
-    #    for nt in range(numt): 
-    for iubar, weight in zip(ugauss_angles,ugauss_weights):
-            #iubar = ubar1[ng,nt]
-
-            #flux_plus[-1,:] = twopi * (b_surface )# terrestrial
-        flux_plus[-1,:] = twopi*( all_b[-1,:] + b1[-1,:] * iubar) #no hard surface
-        flux_minus[0,:] = twopi * (1 - exp(-tau_top / iubar)) * all_b[0,:]
-        
-        exptrm_angle = exp( - dtau / iubar)
-        exptrm_angle_mdpt = exp( -0.5 * dtau / iubar) 
-
-        for itop in range(nlayer):
-
-            #disbanning this for now because we dont need it in the thermal emission code
-            flux_minus[itop+1,:]=(flux_minus[itop,:]*exptrm_angle[itop,:]+
-                                    (J[itop,:]/(lamda[itop,:]*iubar+1.0))*(exptrm_positive[itop,:]-exptrm_angle[itop,:])+
-                                    (K[itop,:]/(lamda[itop,:]*iubar-1.0))*(exptrm_angle[itop,:]-exptrm_minus[itop,:])+
-                                    sigma1[itop,:]*(1.-exptrm_angle[itop,:])+
-                                    sigma2[itop,:]*(iubar*exptrm_angle[itop,:]+dtau[itop,:]-iubar) )
-
-            flux_minus_mdpt[itop,:]=(flux_minus[itop,:]*exptrm_angle_mdpt[itop,:]+
-                                    (J[itop,:]/(lamda[itop,:]*iubar+1.0))*(exptrm_positive_mdpt[itop,:]-exptrm_angle_mdpt[itop,:])+
-                                    (K[itop,:]/(-lamda[itop,:]*iubar+1.0))*(exptrm_minus_mdpt[itop,:]-exptrm_angle_mdpt[itop,:])+
-                                    sigma1[itop,:]*(1.-exptrm_angle_mdpt[itop,:])+
-                                    sigma2[itop,:]*(iubar*exptrm_angle_mdpt[itop,:]+0.5*dtau[itop,:]-iubar))
-
-            ibot=nlayer-1-itop
-
-            flux_plus[ibot,:]=(flux_plus[ibot+1,:]*exptrm_angle[ibot,:]+
-                                (G[ibot,:]/(lamda[ibot,:]*iubar-1.0))*(exptrm_positive[ibot,:]*exptrm_angle[ibot,:]-1.0)+
-                                (H[ibot,:]/(lamda[ibot,:]*iubar+1.0))*(1.0-exptrm_minus[ibot,:] * exptrm_angle[ibot,:])+
-                                alpha1[ibot,:]*(1.-exptrm_angle[ibot,:])+
-                                alpha2[ibot,:]*(iubar-(dtau[ibot,:]+iubar)*exptrm_angle[ibot,:]) )
-
-            flux_plus_mdpt[ibot,:]=(flux_plus[ibot+1,:]*exptrm_angle_mdpt[ibot,:]+
-                                    (G[ibot,:]/(lamda[ibot,:]*iubar-1.0))*(exptrm_positive[ibot,:]*exptrm_angle_mdpt[ibot,:]-exptrm_positive_mdpt[ibot,:])-
-                                    (H[ibot,:]/(lamda[ibot,:]*iubar+1.0))*(exptrm_minus[ibot,:]*exptrm_angle_mdpt[ibot,:]-exptrm_minus_mdpt[ibot,:])+
-                                    alpha1[ibot,:]*(1.-exptrm_angle_mdpt[ibot,:])+
-                                    alpha2[ibot,:]*(iubar+0.5*dtau[ibot,:]-(dtau[ibot,:]+iubar)*exptrm_angle_mdpt[ibot,:])  )
-
-            #flux_at_top[ng,nt,:] = flux_plus_mdpt[0,:] #nlevel by nwno 
-            
-        flux_minus_all[:,:]+=flux_minus[:,:]*weight
-        flux_plus_all[:,:]+=flux_plus[:,:]*weight
-
-        flux_minus_midpt_all[:,:]+=flux_minus_mdpt[:,:]*weight
-        flux_plus_midpt_all[:,:]+=flux_plus_mdpt[:,:]*weight
-    
-
-    
-    return flux_minus_all, flux_plus_all, flux_minus_midpt_all, flux_plus_midpt_all
-
+@cite('10.1086/320950', feature='Transmission')
 @jit(nopython=True, cache=True,fastmath=True)
 def get_transit_1d(z, dz,nlevel, nwno, rstar, mmw, k_b,amu,
                     player, tlayer, colden, DTAU):
@@ -2667,24 +1717,99 @@ def get_transit_1d(z, dz,nlevel, nwno, rstar, mmw, k_b,amu,
     return F
 
 
-def get_transit_3d(nlevel, nwno, radius, gravity,rstar, mass, mmw, k_b, G,amu,
-                   p_reference, plevel, tlevel, player, tlayer, colden, DTAU):
+@cite('10.3847/1538-4357/ac47fe', feature='Transmission (3D)')
+def get_transit_3d(z, DTAU, theta_edges, phi_edges, rstar):
     """
-    Routine to get the 3D transmission spectrum 
+    Routine to get the 3D transmission spectrum in the geometric limit
+    (no refraction, scattering treated as extinction). Follows the path
+    distribution approach of TRIDENT (MacDonald & Lewis 2022).
+
+    Each atmospheric column is defined by a zenith slice, k, (angle from the terminator
+    plane, from the dayside to the nightside) and an azimuthal sector, j, (angle in the
+    terminator plane measured from the north pole). Each column has its own radial grid.
+
+    Parameters
+    ----------
+    z : float, array
+        Radius of each level (cm), with dimensions (nlevel, nzenith, nsector).
+        z[0] is the top of the atmosphere. This is atm.level['z'] from a 3d transit geometry.
+    DTAU : float, array
+        Vertical optical depth of each layer with dimensions (nlayer, nwno, nzenith, nsector).
+        This is TAUGAS + TAURAY + TAUCLD (DTAU_OG from optics)
+    theta_edges : float, array
+        Zenith angle boundaries of each slice (radians), with dimensions nzenith+1.
+        Must increase from -pi/2 (dayside) to pi/2 (nightside) and include 0 as an edge
+    phi_edges : float, array
+        Azimuthal boundaries of each sector (radians), with dimensions nsector+1 and
+        spanning 2pi
+    rstar : float
+        Radius of star (cm)
+
+    Returns
+    -------
+    array
+        Rp**2 /Rs**2 as a function of wavelength
+
+    Notes
+    -----
+    .. [1] MacDonald, R. J. & Lewis, N. K. "TRIDENT: A Rapid 3D Radiative Transfer Model for Exoplanet Transmission Spectra." The Astrophysical Journal 929.1 (2022): 20.
     """
-    return 
+    nlayer, nwno, nzen, nsec = DTAU.shape
+
+    r_up = z[:-1]
+    r_low = z[1:]
+    dr = r_up - r_low
+    #all columns share a common radius at the bottom of the atmosphere
+    #(choose p_reference at the bottom of the pressure grid)
+    r_deep = np.max(z[-1])
+    r_top = z[0]
+
+    #impact parameters coincide with the levels of the column with greatest radial extent
+    itop = np.unravel_index(np.argmax(r_top), r_top.shape)
+    b_edges = np.sort(z[:, itop[0], itop[1]])
+    b = 0.5*(b_edges[1:] + b_edges[:-1])
+    db = np.diff(b_edges)
+
+    #minimum and maximum radius encountered by each ray in each column (Eqn 28-29)
+    abs_theta = np.abs(theta_edges)
+    cos_min = np.cos(np.minimum(abs_theta[:-1], abs_theta[1:]))
+    cos_max = np.cos(np.maximum(abs_theta[:-1], abs_theta[1:]))
+    cos_max[cos_max < 1e-10] = 1e-10 #rays at theta=pi/2 never return to r_top
+    rmin = np.minimum(r_top[None,:,:], b[:,None,None]/cos_min[None,:,None])
+    rmax = np.minimum(r_top[None,:,:], b[:,None,None]/cos_max[None,:,None])
+
+    #path distribution tensor (Eqn 26). Clipping the layer boundaries to
+    #[rmin, rmax] reproduces all six conditions of Eqn 27
+    lo = np.clip(r_low[None,:,:,:], rmin[:,None,:,:], rmax[:,None,:,:])
+    hi = np.clip(r_up[None,:,:,:], rmin[:,None,:,:], rmax[:,None,:,:])
+    b2 = (b**2)[:,None,None,None]
+    path = (np.sqrt(np.maximum(hi**2 - b2, 0)) - np.sqrt(np.maximum(lo**2 - b2, 0))) / dr[None,:,:,:]
+
+    #wavelength independent, so we can loop over sectors to save memory
+    #(Eqn 30-32 rewritten in terms of the absorbing area, 1-T)
+    dphi = np.diff(phi_edges)
+    absorbed = zeros(nwno)
+    for j in range(nsec):
+        tau_path = np.tensordot(path[:,:,:,j], DTAU[:,:,:,j], axes=([1,2],[0,2]))
+        absorbed += dphi[j] * dot(b*db, 1.0 - exp(-tau_path))
+
+    F = (r_deep**2 + absorbed/pi) / rstar**2
+
+    return F
 
 
 #@jit(nopython=True, cache=True, debug=True)
+@cite('10.3847/1538-4357/acca79', feature='Reflected light (spherical harmonics)')
 def get_reflected_SH(nlevel, nwno, numg, numt, dtau, tau, w0, cosb, ftau_cld, ftau_ray, f_deltaM,
     dtau_og, tau_og, w0_og, cosb_og, 
     surf_reflect, ubar0, ubar1, cos_theta, F0PI, 
     w_single_form, w_multi_form, psingle_form, w_single_rayleigh, w_multi_rayleigh, psingle_rayleigh,
-    frac_a, frac_b, frac_c, constant_back, constant_forward, stream, b_top=0, flx=0, single_form=0):
+    frac_a, frac_b, frac_c, constant_back, constant_forward, stream, b_top=0, single_form=0,
+    get_toa_intensity=1, get_lvl_flux=0):
     """
-    Computes rooney fluxes given tau and everything is 3 dimensional. This is the exact same function 
-    as `get_flux_geom_1d` but is kept separately so we don't have to do unecessary indexing for 
-    retrievals. 
+    Computes the spherical harmonics (Rooney et al. 2023, SH2 or SH4) reflected light for a 1d
+    column. Same inputs and outputs as `get_reflected_1d`, which uses the Toon et al. 1989
+    two-stream method.
     
     Parameters
     ----------
@@ -2772,16 +1897,28 @@ def get_reflected_SH(nlevel, nwno, numg, numt, dtau, tau, w0, cosb, ftau_cld, ft
         Remember, the output of A & M code does not separate back and forward scattering.
     stream : int 
         Order of expansion of Legendre polynomials (2 or 4)
-    b_top : float 
+    b_top : float
         Upper boundary condition for incoming intensity
-    flx : int 
-        Toggle calculation of layerwise fluxes (0 = do not calculate, 1 = calculate)
-    single_form : int 
+    single_form : int
         Toggle which version of p_single to use (0 = explicit, 1 = legendre)
+    get_toa_intensity : int
+        (Optional) Default=1 computes the TOA intensity you need for a 1D spectrum.
+        0 returns zeros for the TOA intensity.
+    get_lvl_flux : int
+        (Optional) Default=0 does not compute the level fluxes. 1 also returns the upward
+        and downward fluxes at every level and layer midpoint, as `get_reflected_1d` does:
+        the hemispheric fluxes of the SH2 or SH4 solution, with the direct stellar beam
+        added to the downward flux.
+
     Returns
     -------
-    intensity at the top of the atmosphere for all the different ubar1 and ubar2 
-    
+    numpy.ndarray
+        intensity at the top of the atmosphere for all the different ubar1 and ubar2,
+        numg x numt x nwno
+    tuple
+        flux_minus, flux_plus, flux_minus_midpt, flux_plus_midpt, each numg x numt x nlevel x nwno
+        (zeros unless get_lvl_flux=1). The midpoint arrays use the first nlayer rows.
+
     To Do
     -----
     - F0PI Solar flux shouldn't always be 1.. Follow up to make sure that this isn't a bad 
@@ -2791,11 +1928,15 @@ def get_reflected_SH(nlevel, nwno, numg, numt, dtau, tau, w0, cosb, ftau_cld, ft
     """
     #what we want : intensity at the top as a function of all the different angles
     
-    nlayer = nlevel - 1 
+    nlayer = nlevel - 1
     xint_at_top = zeros((numg, numt, nwno))
-    xint_out = zeros((numg, numt, nlevel, nwno))
-    flux = zeros((numg, numt, stream*nlevel, nwno))
-    
+
+    #these are only filled in if get_lvl_flux=1
+    flux_minus_all = zeros((numg, numt, nlevel, nwno))
+    flux_plus_all = zeros((numg, numt, nlevel, nwno))
+    flux_minus_midpt_all = zeros((numg, numt, nlevel, nwno))
+    flux_plus_midpt_all = zeros((numg, numt, nlevel, nwno))
+
     #================ START CRAZE LOOP OVER ANGLE #================
     for ng in range(numg):
         for nt in range(numt):
@@ -2869,29 +2010,40 @@ def get_reflected_SH(nlevel, nwno, numg, numt, dtau, tau, w0, cosb, ftau_cld, ft
             b_top_ = b_top#/(2*pi)
 
             if stream==2:
-                M, B, F_bot, G_bot, F, G, Q1, Q2, lam, q, eta  = setup_2_stream_fluxes(nlayer, nwno, w0, b_top_, b_surface, 
-                surf_reflect, u0, dtau, tau, a, b, fluxes=flx, calculation=0) 
+                M, B, F_bot, G_bot, F, G, Q1, Q2, lam, q, eta  = setup_2_stream_fluxes(nlayer, nwno, w0, b_top_, b_surface,
+                surf_reflect, u0, dtau, tau, a, b, calculation=0)
 
             if stream==4:
-                M, B, F_bot, G_bot, F, G, lam1, lam2, A, eta = setup_4_stream_fluxes(nlayer, nwno, w0, b_top_, b_surface, b_surface_SH4, 
-                    surf_reflect, u0, dtau, tau, a, b, fluxes=flx, calculation=0) 
-
-                # F and G will be nonzero if fluxes=1
-
-            flux_bot = zeros(nwno)
-            intgrl_new = zeros((stream*nlayer, nwno))
-            flux_temp = zeros((stream*nlevel, nwno))
-            intgrl_per_layer = zeros((nlayer, nwno))
-            xint_temp = zeros((nlevel, nwno))
-            multi_scat = zeros((nlayer, nwno))
+                M, B, F_bot, G_bot, F, G, lam1, lam2, A, eta = setup_4_stream_fluxes(nlayer, nwno, w0, b_top_, b_surface, b_surface_SH4,
+                    surf_reflect, u0, dtau, tau, a, b, calculation=0)
 
             #========================= Start loop over wavelength =========================
             X = zeros((stream*nlayer, nwno))
-            flux_temp = zeros((stream*nlevel, nwno))
             for W in range(nwno):
                 X[:,W] = solve_4_stream_banded(M[:,:,W], B[:,W], stream)
-                if flx==1:
-                    flux_temp[:,W] = calculate_flux(F[:,:,W], G[:,W], X[:,W])
+
+            #========================= Get fluxes if needed for climate =========================
+            if get_lvl_flux:
+                if stream==2:
+                    homog = _sh_homogeneous_terms(2, X, dtau, [lam, lam], array([[ones(lam.shape), ones(lam.shape)], [-q, q]]))
+                else:
+                    homog = _sh_homogeneous_terms(4, X, dtau, [lam1, lam1, lam2, lam2], A)
+                #particular solution: I_l = eta_l * exp(-tau/u0), the diffuse light scattered out of the direct beam
+                tau_top = tau[:-1,:]
+                def particular(t):
+                    return [eta[l] * exp(-(tau_top + t) / u0) for l in range(stream)]
+                fluxes = _sh_level_fluxes(stream, dtau, homog, particular)
+                #add in the direct beam to the downwelling flux, as get_reflected_1d does
+                taumid = tau_top + 0.5*dtau
+                flux_minus_all[ng, nt] = fluxes[0] + u0*F0PI*exp(-tau/u0)
+                flux_plus_all[ng, nt] = fluxes[1]
+                flux_minus_midpt_all[ng, nt, :-1] = fluxes[2] + u0*F0PI*exp(-taumid/u0)
+                flux_plus_midpt_all[ng, nt, :-1] = fluxes[3]
+            #========================= End get fluxes if needed for climate =========================
+
+            if not get_toa_intensity:
+                continue
+
             flux_bot = np.sum(F_bot*X, axis=0) + G_bot
 
             intgrl_new = zeros((stream*nlayer, nwno))
@@ -2974,18 +2126,19 @@ def get_reflected_SH(nlevel, nwno, numg, numt, dtau, tau, w0, cosb, ftau_cld, ft
                             + intgrl_per_layer[i,:] / u1) 
 
             xint_at_top[ng,nt,:] = xint_temp[0, :]
-            #xint_out[ng,nt,:,:] = xint_temp
-            flux[ng,nt,:,:] = flux_temp
-    
-    return xint_at_top, flux#, xint_out
+
+    return xint_at_top, (flux_minus_all, flux_plus_all, flux_minus_midpt_all, flux_plus_midpt_all)
 
 #@jit(nopython=True, cache=True, debug=True)
+@cite('10.3847/1538-4357/ad05c5', feature='Thermal emission (spherical harmonics)')
 def get_thermal_SH(nlevel, wno, nwno, numg, numt, tlevel, dtau, tau, w0, cosb, 
             dtau_og, tau_og, w0_og, w0_no_raman, cosb_og, plevel, ubar1,
-            surf_reflect, stream, hard_surface, flx=0):
+            surf_reflect, stream, hard_surface, dwno=None, integrated_energy=False, get_lvl_flux=False):
     """
     The result of this routine is the top of the atmosphere thermal intensity as 
-    a function of gauss and chebychev points accross the disk. 
+    a function of gauss and chebychev points accross the disk, computed with the 
+    spherical harmonics method (Rooney et al. 2023, SH2 or SH4) and the source function 
+    technique. Same outputs as `get_thermal_1d`, which uses the Toon et al. 1989 two-stream method.
 
     Everything here is in CGS units:
 
@@ -3044,14 +2197,28 @@ def get_thermal_SH(nlevel, wno, nwno, numg, numt, tlevel, dtau, tau, w0, cosb,
         Order of expansion of Legendre polynomials (2 or 4)
     hard_surface : int
         0 for no hard surface (e.g. Jupiter/Neptune), 1 for hard surface (terrestrial)
-    flx : int 
-        Toggle calculation of layerwise fluxes (0 = do not calculate, 1 = calculate)
+    dwno : numpy.ndarray 
+        Width of each wavenumber bin (cm-1). Only used when integrated_energy=True.
+    integrated_energy : bool
+        False (spectra) uses the monochromatic blackbody at each wavenumber, so fluxes are 
+        per unit wavelength. True (climate and energy balance) uses the blackbody averaged 
+        over each wavenumber bin of width dwno, so fluxes are per unit wavenumber and 
+        flux*dwno is the energy in each bin. Same as in `get_thermal_1d`.
+    get_lvl_flux : bool
+        (Optional) Default=False computes only the flux at the top and returns the level 
+        fluxes as empty arrays. True also computes the up and down fluxes at every level and 
+        layer midpoint, as `get_thermal_1d` does: for each outgoing angle in ubar1, the 
+        intensity (times 2 pi) from the source function technique, using the SH2 or SH4 
+        solution for the scattering source.
 
     Returns
     -------
     numpy.ndarray
         Thermal flux in CGS units (erg/cm3/s) in a matrix that is 
         numg x numt x nwno
+    tuple
+        flux_minus, flux_plus, flux_minus_mdpt, flux_plus_mdpt, each numg x numt x nlevel x nwno
+        (empty unless get_lvl_flux=True). The midpoint arrays use the first nlayer rows.
     """
     nlayer = nlevel - 1 #nlayers 
 
@@ -3059,7 +2226,10 @@ def get_thermal_SH(nlevel, wno, nwno, numg, numt, tlevel, dtau, tau, w0, cosb,
     w0_og = w0_no_raman
 
     #get matrix of blackbodies 
-    all_b = blackbody(tlevel, 1/wno) #returns nlevel by nwave   
+    if integrated_energy: 
+        all_b = blackbody_integrated(tlevel, wno, dwno)    
+    else: 
+        all_b = blackbody(tlevel, 1/wno) #returns nlevel by nwave   
     b0 = all_b[0:-1,:]
     b1 = (all_b[1:,:] - b0) / dtau # eqn 26 toon 89
     
@@ -3087,24 +2257,43 @@ def get_thermal_SH(nlevel, wno, nwno, numg, numt, tlevel, dtau, tau, w0, cosb,
         a[l,:,:] = (2*l + 1) -  w0 * w_multi[l,:,:]
 
     xint_at_top = zeros((numg, numt, nwno))
-    intensity = zeros((numg, numt, nlevel, nwno))
-    flux = zeros((numg, numt, stream*nlevel, nwno))
 
     if stream==2:
-        M, B, F_bot, G_bot, F, G, Q1, Q2, lam, q, eta =  setup_2_stream_fluxes(nlayer, nwno, w0, b_top, b_surface, 
-                surf_reflect, 0, dtau, tau, a, b, B0=b0, B1=b1, fluxes=flx, calculation=1)
+        M, B, F_bot, G_bot, F, G, Q1, Q2, lam, q, eta =  setup_2_stream_fluxes(nlayer, nwno, w0, b_top, b_surface,
+                surf_reflect, 0, dtau, tau, a, b, B0=b0, B1=b1, calculation=1)
     elif stream==4:
-        M, B, F_bot, G_bot, F, G, lam1, lam2, A, eta = setup_4_stream_fluxes(nlayer, nwno, w0, 
-                b_top, b_surface, b_surface_SH4, surf_reflect, 0, dtau, tau, a, b, B0=b0, B1=b1,  
-                fluxes=flx, calculation=1)
+        M, B, F_bot, G_bot, F, G, lam1, lam2, A, eta = setup_4_stream_fluxes(nlayer, nwno, w0,
+                b_top, b_surface, b_surface_SH4, surf_reflect, 0, dtau, tau, a, b, B0=b0, B1=b1,
+                calculation=1)
 
     #========================= Start loop over wavelength =========================
     X = zeros((stream*nlayer, nwno))
     for W in range(nwno):
         X[:,W] = solve_4_stream_banded(M[:,:,W], B[:,W], stream)
-        if flx==1:
-            flux_temp[:,W] = calculate_flux(F[:,:,W], G[:,W], X)
     flux_bot = np.sum(F_bot*X, axis=0) + G_bot
+
+    #========================= Get level fluxes if needed for climate =========================
+    if get_lvl_flux:
+        if stream==2:
+            homog = _sh_homogeneous_terms(2, X, dtau, [lam, lam], array([[ones(lam.shape), ones(lam.shape)], [-q, q]]))
+        else:
+            homog = _sh_homogeneous_terms(4, X, dtau, [lam1, lam1, lam2, lam2], A)
+        #particular solution for a blackbody linear in tau within each layer: I_0 = (1-w0)/a_0 * (b0 + b1 t),
+        #I_1 = (1-w0)/(a_0 a_1) * b1, and I_2 = I_3 = 0 (the same terms as the z's in setup_*_stream_fluxes)
+        poly0 = zeros((stream, nlayer, nwno)); poly1 = zeros((stream, nlayer, nwno))
+        poly0[0] = (1-w0)/a[0]*b0; poly1[0] = (1-w0)/a[0]*b1
+        poly0[1] = (1-w0)/(a[0]*a[1])*b1
+        #top boundary: the same isothermal layer above the top as get_thermal_1d
+        tau_top = dtau[0,:]*plevel[0]/(plevel[1]-plevel[0])
+        if hard_surface:
+            surface = lambda iubar: all_b[-1,:]*2*pi
+        else:
+            surface = lambda iubar: (all_b[-1,:] + b1[-1,:]*iubar)*2*pi
+        lvl_fluxes = _sh_thermal_level_intensities(nlevel, numg, numt, ubar1, dtau, w0, w_multi, b0, b1,
+                        homog, poly0, poly1, (1 - exp(-tau_top[None,:]/ubar1[:,:,None]))*all_b[0,:]*2*pi, surface)
+    else:
+        empty = zeros((0, 0, 0, 0))
+        lvl_fluxes = (empty, empty, empty, empty)
 
     for ng in range(numg):
         for nt in range(numt):
@@ -3113,7 +2302,6 @@ def get_thermal_SH(nlevel, wno, nwno, numg, numt, tlevel, dtau, tau, w0, cosb,
             intgrl_per_layer = zeros((nlayer, nwno))
             multi_scat = zeros((nlayer, nwno))
             xint_temp = zeros((nlevel, nwno))
-            flux_temp = zeros((stream*nlevel, nwno))
 
             Pubar1 = legP(ubar1[ng,nt]) 
 
@@ -3184,10 +2372,8 @@ def get_thermal_SH(nlevel, wno, nwno, numg, numt, tlevel, dtau, tau, w0, cosb,
                             + intgrl_per_layer[i,:] / ubar1[ng,nt]) 
 
             xint_at_top[ng,nt,:] = xint_temp[0, :]
-            #intensity[ng,nt,:,:] = xint_temp
-            flux[ng,nt,:,:] = flux_temp
     
-    return xint_at_top, flux 
+    return xint_at_top, lvl_fluxes 
 
 #@jit(nopython=True, cache=True)
 def setup_2_stream_fluxes(nlayer, nwno, w0, b_top, b_surface, surf_reflect, ubar0, 
@@ -3671,6 +2857,195 @@ def vec_dot(A,B):
         C += A[i]*B[i]
     return C
 
+#(2l+1) * int_0^1 mu P_l(mu) dmu: the hemispheric flux (over 2 pi) carried by the Legendre moment I_l
+#of the SH intensity. Upward flux uses these, downward flux uses (-1)^l times these. They are the
+#coefficients of the flux boundary conditions in setup_2_stream_fluxes and setup_4_stream_fluxes
+#(e.g. Q1 = (1/2 + q) 2 pi, p1pl = (1/2 + R1 + 5 Q1/8) 2 pi)
+SH_HEMISPHERIC_FLUX = np.array([1/2, 1., 5/8, 0.])
+
+def _exp_segment(x, y):
+    """
+    (exp(x) - exp(y)) / (x - y), written so it is stable when x is close to y.
+    The integral over 0 < s < L of exp(y + (x - y) s / L) is L times this.
+    """
+    d = np.abs(x - y)
+    small = d < 1e-10
+    return exp(np.maximum(x, y)) * np.where(small, 1.0, -np.expm1(-d) / np.where(small, 1.0, d))
+
+def _sh_homogeneous_terms(stream, X, dtau, lams, A):
+    """
+    Splits the solution X of the SH2 or SH4 matrix problem into its homogeneous terms in each layer.
+
+    In each layer, X has one exp(-lam t) and one exp(+lam t) coefficient per eigenvalue lam, where t is
+    the optical depth below the top of the layer (columns ordered as in setup_*_stream_fluxes). The
+    growing term is rewritten as exp(-lam (dtau - t)) times its value at the bottom of the layer (with
+    the same 35 cap on lam*dtau as the matrix problem), so no term overflows.
+
+    Parameters
+    ----------
+    stream : int
+        2 or 4
+    X : numpy.ndarray
+        Solution of the matrix problem, stream*nlayer x nwno
+    dtau : numpy.ndarray
+        Per layer optical depth, nlayer x nwno
+    lams : list of numpy.ndarray
+        Eigenvalue of each column of X (SH2: [lam, lam]; SH4: [lam1, lam1, lam2, lam2])
+    A : numpy.ndarray
+        A[l, j] is the contribution of column j of X to the Legendre moment I_l
+        (SH2: [[1, 1], [-q, q]]; SH4: the A matrix from setup_4_stream_fluxes)
+
+    Returns
+    -------
+    list of (coef, lam, decays_from_top) for each term, and A
+    """
+    terms = []
+    for j in range(stream):
+        coef = X[j::stream, :]
+        if j % 2 == 1:
+            coef = coef / exp(-slice_rav(lams[j]*dtau, 35.0))
+        terms.append((coef, lams[j], j % 2 == 0))
+    return terms, A
+
+def _sh_term_exponent(t, dtau, lam, decays_from_top):
+    """Exponent of a homogeneous term at optical depth t below the top of the layer (always <= 0)"""
+    return -lam*t if decays_from_top else -lam*(dtau - t)
+
+def _sh_level_fluxes(stream, dtau, homog, particular):
+    """
+    Hemispheric diffuse fluxes of the SH2 or SH4 solution at each level and layer midpoint.
+
+    Parameters
+    ----------
+    stream : int
+        2 or 4
+    dtau : numpy.ndarray
+        Per layer optical depth, nlayer x nwno
+    homog : tuple
+        Output of `_sh_homogeneous_terms`
+    particular : function
+        particular(t) returns the particular solution of each Legendre moment I_l at optical depth t
+        below the top of each layer (list of nlayer x nwno arrays)
+
+    Returns
+    -------
+    flux_minus, flux_plus (nlevel x nwno) and flux_minus_mdpt, flux_plus_mdpt (nlayer x nwno)
+    """
+    terms, A = homog
+    def fluxes_at(t):
+        moments = [np.array(p, dtype=float) for p in particular(t)]
+        for j, (coef, lam, decays) in enumerate(terms):
+            term = coef*exp(_sh_term_exponent(t, dtau, lam, decays))
+            for l in range(stream):
+                moments[l] = moments[l] + A[l][j]*term
+        minus = 2*pi*sum((-1)**l*SH_HEMISPHERIC_FLUX[l]*moments[l] for l in range(stream))
+        plus = 2*pi*sum(SH_HEMISPHERIC_FLUX[l]*moments[l] for l in range(stream))
+        return minus, plus
+    top_minus, top_plus = fluxes_at(0.*dtau)
+    bot_minus, bot_plus = fluxes_at(dtau)
+    mid_minus, mid_plus = fluxes_at(0.5*dtau)
+    flux_minus = np.concatenate((top_minus, bot_minus[-1:]))
+    flux_plus = np.concatenate((top_plus, bot_plus[-1:]))
+    return flux_minus, flux_plus, mid_minus, mid_plus
+
+def _sh_thermal_level_intensities(nlevel, numg, numt, ubar1, dtau, w0, w_multi, b0, b1,
+        homog, poly0, poly1, top, surface):
+    """
+    Upward and downward thermal intensities (times 2 pi) at each level and layer midpoint, for each
+    angle in ubar1, with the source function technique: the source function in each layer,
+
+        S(t, mu) = w0 sum_l w_l P_l(mu) I_l(t) + (1 - w0) B(t),
+
+    uses the SH2 or SH4 moments I_l(t), and is integrated exactly along each direction. This is the
+    same method get_thermal_SH uses for the intensity at the top, and the same outputs as get_thermal_1d.
+
+    Parameters
+    ----------
+    nlevel, numg, numt : int
+        Number of levels, gauss and chebyshev angles
+    ubar1 : numpy.ndarray
+        numg x numt cosine of the outgoing angles
+    dtau, w0 : numpy.ndarray
+        Per layer optical depth and single scattering albedo, nlayer x nwno
+    w_multi : numpy.ndarray
+        Legendre coefficients w_l of the phase function, stream x nlayer x nwno
+    b0, b1 : numpy.ndarray
+        Blackbody at the top of each layer, and its slope with optical depth, nlayer x nwno
+    homog : tuple
+        Output of `_sh_homogeneous_terms`
+    poly0, poly1 : numpy.ndarray
+        Particular solution of the moments, I_l(t) = poly0[l] + poly1[l] t, stream x nlayer x nwno
+    top : numpy.ndarray
+        Downward intensity (times 2 pi) at the top for each angle, numg x numt x nwno
+    surface : function
+        surface(mu) returns the upward intensity (times 2 pi) at the bottom at angle mu
+
+    Returns
+    -------
+    flux_minus, flux_plus, flux_minus_mdpt, flux_plus_mdpt, each numg x numt x nlevel x nwno
+    """
+    terms, A = homog
+    stream = len(terms)
+    nlayer, nwno = dtau.shape
+    flux_minus = zeros((numg, numt, nlevel, nwno))
+    flux_plus = zeros((numg, numt, nlevel, nwno))
+    flux_minus_mdpt = zeros((numg, numt, nlevel, nwno))
+    flux_plus_mdpt = zeros((numg, numt, nlevel, nwno))
+    zero, half = 0.*dtau, 0.5*dtau
+
+    for ng in range(numg):
+        for nt in range(numt):
+            u = ubar1[ng,nt]
+            for upward in [True, False]:
+                P = legP(u if upward else -u)
+                wP = [w_multi[l]*P[l] for l in range(stream)]
+                #source function = homogeneous terms (amp_j exp(exponent_j(t))) + p0 + p1 t
+                amps = [w0*coef*sum(wP[l]*A[l][j] for l in range(stream)) for j, (coef, _, _) in enumerate(terms)]
+                p0 = w0*sum(wP[l]*poly0[l] for l in range(stream)) + (1-w0)*b0
+                p1 = w0*sum(wP[l]*poly1[l] for l in range(stream)) + (1-w0)*b1
+
+                def segment(t1, t2):
+                    """
+                    Contribution of the source between t1 and t2 in each layer to the intensity at the
+                    end of the path (t1 going up, t2 going down), and the attenuation along the path
+                    """
+                    L = t2 - t1
+                    x = L/u
+                    atten = exp(-x)
+                    one_minus_atten = -np.expm1(-x) #no cancellation for the very thin layers at the top
+                    #int_0^L s exp(-s/u) ds = u^2 (1 - (1 + x) exp(-x)), with its series for small x
+                    small = x < 1e-3
+                    ramp = u*u*np.where(small, x*x*(0.5 - x/3 + x*x/8), one_minus_atten - x*atten)
+                    if upward:
+                        total = (p0 + p1*t1)*u*one_minus_atten + p1*ramp
+                    else:
+                        total = (p0 + p1*t2)*u*one_minus_atten - p1*ramp
+                    for amp, (coef, lam, decays) in zip(amps, terms):
+                        x1 = _sh_term_exponent(t1, dtau, lam, decays)
+                        x2 = _sh_term_exponent(t2, dtau, lam, decays)
+                        if upward:
+                            total = total + amp*L*_exp_segment(x2 - L/u, x1)
+                        else:
+                            total = total + amp*L*_exp_segment(x2, x1 - L/u)
+                    return 2*pi*total/u, atten
+
+                if upward:
+                    src, atten = segment(zero, dtau)
+                    src_mid, atten_mid = segment(half, dtau)
+                    flux_plus[ng,nt,-1] = surface(u)
+                    for i in range(nlayer-1, -1, -1):
+                        flux_plus[ng,nt,i] = flux_plus[ng,nt,i+1]*atten[i] + src[i]
+                        flux_plus_mdpt[ng,nt,i] = flux_plus[ng,nt,i+1]*atten_mid[i] + src_mid[i]
+                else:
+                    src, atten = segment(zero, dtau)
+                    src_mid, atten_mid = segment(zero, half)
+                    flux_minus[ng,nt,0] = top[ng,nt]
+                    for i in range(nlayer):
+                        flux_minus[ng,nt,i+1] = flux_minus[ng,nt,i]*atten[i] + src[i]
+                        flux_minus_mdpt[ng,nt,i] = flux_minus[ng,nt,i]*atten_mid[i] + src_mid[i]
+
+    return flux_minus, flux_plus, flux_minus_mdpt, flux_plus_mdpt
+
 
 def tidal_flux(T_e, nlevel, pressure, col_den, InjectionBundle):
     """
@@ -3702,9 +3077,7 @@ def tidal_flux(T_e, nlevel, pressure, col_den, InjectionBundle):
     
     """
 
-    sigma_sb = 0.56687e-4 # stefan-boltzmann constant
-
-    tide = -sigma_sb* (T_e**4)
+    tide = -SIGMA_SB* (T_e**4)
 
     T_tot= 0.0 #TTOT
 
@@ -3753,151 +3126,3 @@ def chapman(pressure, pm, hratio):
 
     chapman_func = exp(1.0+ hratio*log(pressure/pm)- (pressure/pm)**hratio) 
     return chapman_func
-
-def set_bb_deprecate(wno,delta_wno,nwno,ntmps,dt,tmin,tmax):
-    """
-    Function to compute a grid of black bodies before the code runs. 
-    This allows us to interpolate on a blackbody instead of computing the planck 
-    function repetitively. This was done because historically computing the 
-    planck function was a bottleneck in speed. 
-
-    Parameters
-    ----------
-    wno : array, float 
-        Wavenumber array cm-1 
-    delta_wno : array, float 
-        Wavenumber bins cm-1
-    nwno : int 
-        Number of wavenumbers (len(wno))
-    ntmps : int 
-        Number of temperature points to compute. Default number is set in config.json
-    dt : float    
-        Spacing in temperature to compute. Default number is set in config.json
-    tmin : float 
-        Minimum temperature to compute the grid 
-    tmax : float 
-        Maximum temperature to compute the grid 
-
-    Returns 
-    -------
-    array
-        black body grid (CGS), number of temperatures x number of wavenumbers
-    array 
-        spline values for interpolation, number of temperatures x number of wavenumbers
-    array 
-        temperature grid
-    """
-
-    bb=np.zeros(shape=(ntmps,nwno))
-    tp= np.zeros(shape=(ntmps))
-    y2=np.zeros(shape=(ntmps,nwno))
-    for it in range(ntmps):
-        temp_bb = tmin +(it)*dt
-        tp[it]= temp_bb
-    #GET RID OF PLACK CGS     
-        for ik in range(nwno):
-            x= planck_cgs_deprecate(wno[ik],temp_bb,delta_wno[ik])
-            if x > 0.0 :
-                bb[it,ik] = log(x)
-            else:
-                bb[it,ik] = -700.0
-    
-    dts = 0.02
-    for ik in range(nwno):
-        yp_n= (-bb[ntmps-1,ik]+log(planck_cgs_deprecate(wno[ik],tmax+dts,delta_wno[ik])))/dts
-        yp_0 = (-bb[0,ik]+log(planck_cgs_deprecate(wno[ik],tmin+dts,delta_wno[ik])))/dts
-        
-        pass0=bb[:,ik]
-
-        y2x = spline_deprecate(tp,pass0,ntmps,yp_0,yp_n)
-        
-        
-        y2[:,ik] = y2x
-    
-    return bb , y2 , tp
-
-def spline_deprecate(x , y, n, yp0, ypn):
-    
-    u=np.zeros(shape=(n))
-    y2 = np.zeros(shape=(n))
-
-    if yp0 > 0.99 :
-        y2[0] = 0.0
-        u[0] =0.0
-    else:
-        y2[0]=-0.5
-        u[0] = (3.0/(x[1]-x[0]))*((y[1]-y[0])/(x[1]-x[0])-yp0)
-
-    for i in range(1,n-1):
-        sig=(x[i]-x[i-1])/(x[i+1]-x[i-1])
-        p=sig*y2[i-1]+2.
-        y2[i]=(sig-1.)/p
-        u[i]=(6.0*((y[i+1]-y[i])/(x[i+1]-x[i])-(y[i]-y[i-1])/(x[i]-x[i-1]))/(x[i+1]-x[i-1])-sig*u[i-1])/p
-
-    if ypn > 0.99 :
-        qn = 0.0
-        un = 0.0
-    else:
-        qn =0.5
-        un = (3.0/(x[n-1]-x[n-2]))*(ypn-(y[n-1]-y[n-2])/(x[n-1]-x[n-2]))
-    
-    y2[n-1] = (un - qn*u[n-2])/(qn*y2[n-2]+1.0)
-
-    for k in range(n-2, -1, -1):
-        y2[k] = y2[k] * y2[k+1] +u[k]
-    
-    return y2
-
-def planck_cgs_deprecate(wave, T , dwave):
-    # PLANCK FUNCTION RETURNS B IN CGS UNITS, ERGS CM-2 WAVENUMBER-1
-    # wave IS WAVENUMBER IN CM-1
-    # T IS IN KELVIN
-    nbb = 4
-
-    planck_sum = 0.0
-
-    for i in range(-nbb, nbb+1, 1):
-        wavenum = wave + i*dwave/(2.0*nbb)
-        planck_sum += 1.191e-5*(wavenum**3)*exp(-1.438769* wavenum/T ) / ( 1.0 - exp(-1.4387690 * wavenum/T ) )  
-    planck_sum = planck_sum/(2*nbb +1.0)
-    if planck_sum <= 1e-300:
-        planck_sum = 1e-300
-    
-    return planck_sum
-
-
-@jit(nopython=True, cache=True)
-def planck_rad_deprecate(iw, T, dT ,  tmin, tmax, bb , y2, tp):
-
-    if T < tmin :
-       # itchx = 1
-        T= tmin #originally set = tmax JM
-    elif T > tmax :
-       # itchx = 1
-        T=tmax
-    
-    k_low = int((T-tmin)/dT)
-    k_high = k_low+1
-    h= dT
-    a= (tp[k_high]-T)/h
-    b= (T-tp[k_low])/h
-    
-    planck_rad = a*bb[k_low,iw]+b*bb[k_high,iw]+((a**3-a)*y2[k_low,iw]+(b**3-b)* y2[k_high,iw])*(h**2)/6.0
-    
-    planck_rad = exp(planck_rad)
-
-    return planck_rad
-
-
-@jit(nopython=True, cache=True)
-def blackbody_climate_deprecate(wave,temp, bb, y2, tp, tmin, tmax):
-
-    blackbody_array = np.zeros(shape=(len(temp),len(wave)))
-    dT= 2.5
-
-    for itemp in range(len(temp)):
-        for iwave in range(len(wave)):
-            blackbody_array[itemp, iwave] = planck_rad_deprecate(iwave, temp[itemp], dT ,  tmin, tmax, bb , y2, tp)
-
-    return blackbody_array
-

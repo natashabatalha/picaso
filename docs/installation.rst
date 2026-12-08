@@ -5,7 +5,7 @@ There are a few avenues for installing PICASO (git, pip, or conda). To help dete
 
 1. Are you a researcher who wants to stay up-to-date with the latest beta changes and contribute to the code base? Please follow the git clone instructions below.
 2. Are you a student or researcher who just wants to get started with PICASO quickly and use it for science? Please follow the pip or conda install instructions below.
-3. Do you want to use PICASO for an school assignment or workshop? `Jump to the picaso-lite section of the Quickstart Notebook <https://natashabatalha.github.io/picaso/notebooks/Quickstart.html#Quickstart-for-Students-&-Learning>`_
+3. Do you want to use PICASO for an school assignment or workshop? `Jump to the picaso-lite section of the Quickstart Notebook <https://natashabatalha.github.io/picaso/notebooks/Quickstart.html#quickstart-for-students-learning>`_
 
 
 Python >= 3.11 is recommended. It is also recommended you use environments (either conda or pip). Please check out `our conda environment tutorial <https://natashabatalha.github.io/picaso/contribution.html#using-conda-enviornments>`_.  
@@ -38,6 +38,70 @@ Install with conda
 
 	conda install conda-forge::picaso
 
+Optional: Driver and Retrievals (picaso.driver)
+-----------------------------------------------
+
+``picaso.driver`` runs spectra, climate models and retrievals from a ``toml`` configuration file. Its shared driver and analysis dependencies are installed with the ``driver`` add-on:
+
+.. code-block:: bash 
+
+	pip install "picaso[driver]"
+
+or, if you installed from source:
+
+.. code-block:: bash 
+
+	pip install ".[driver]"
+
+If you installed PICASO with conda, add the dependencies yourself:
+
+.. code-block:: bash 
+
+	conda install conda-forge::dill conda-forge::schwimmbad conda-forge::arviz conda-forge::six
+	pip install spectres
+
+Retrieval samplers are optional. Install only the backend you plan to use:
+
+.. code-block:: bash
+
+	pip install "picaso[dynesty]"
+	pip install "picaso[ultranest]"
+	pip install "picaso[nautilus]"
+	# or install all three
+	pip install "picaso[samplers]"
+
+Optional: PICASO App (picaso-app)
+---------------------------------
+
+PICASO comes with an optional web app for setting up spectra, climate models and retrievals, checking your reference data, and analyzing retrieval results in your browser. Its extra dependencies (``flask``, ``plotly`` and everything in the ``driver`` add-on above) are not installed by default. To include them, install the ``app`` add-on:
+
+.. code-block:: bash 
+
+	pip install "picaso[app]"
+
+or, if you installed from source:
+
+.. code-block:: bash 
+
+	pip install ".[app]"
+
+If you installed PICASO with conda, add the dependencies yourself:
+
+.. code-block:: bash 
+
+	conda install conda-forge::flask conda-forge::plotly conda-forge::dill conda-forge::schwimmbad conda-forge::arviz conda-forge::six
+	pip install spectres
+
+Then launch the app, which will open in your web browser:
+
+.. code-block:: bash 
+
+	picaso-app
+
+Run ``picaso-app --help`` for options such as ``--port`` and ``--refdata``. The app needs your reference data to be set up (see below).
+
+
+.. _reference_data:
 
 Reference Data 
 ==============
@@ -66,6 +130,42 @@ PICASO has the ability to ingest lots of different kinds of data. But not all ar
 +----------------------------------+------+-------------------------------+-------------------------------------------------------------+
 | Virga Mieff files                | No   | Virga cloud modeling          | Your choice (default=$picaso_refdata/virga)                 |
 +----------------------------------+------+-------------------------------+-------------------------------------------------------------+
+
+Quick Setup: One Command
+------------------------
+
+``picaso-data setup`` downloads everything needed to compute spectra without asking any questions, skips anything that is already in place, and remembers where it put the data, so you do not need to set any environment variables. Pick the bundle for what you are modeling:
+
+.. code-block:: bash
+
+	picaso-data setup --bundle default-planet       # exoplanets: reference data, default opacities and PHOENIX stellar grids (~7.3 GB download)
+	picaso-data setup --bundle default-browndwarf   # brown dwarfs: the same without stellar grids (~5 GB download)
+
+or from Python:
+
+.. code-block:: python
+
+	import picaso.data as data
+	data.setup(bundle='default-planet')   # or 'default-browndwarf'
+
+By default the data goes to ``$picaso_refdata`` if it is set, and otherwise to the PICASO data folder (``~/Library/Application Support/picaso`` on macOS, ``~/.local/share/picaso`` on Linux); pass ``--destination <folder>`` (or ``destination=``) to choose another place. You can start with ``default-browndwarf`` and run ``default-planet`` later to add the stellar grids. If ``picaso.justdoit`` is already imported, restart Python (or the notebook kernel) afterwards.
+
+PICASO looks for its data in this order:
+
+1. the ``picaso_refdata`` and ``PYSYN_CDBS`` environment variables
+2. the PICASO config file written by ``picaso-data setup``
+3. the default PICASO data folder
+
+Other useful commands:
+
+.. code-block:: bash
+
+	picaso-data where    # where PICASO looks for its data, and where each path came from
+	picaso-data check    # check that the reference data, opacities and stellar grids are in place
+	picaso-data list     # list optional data (Sonora grids, ck tables, other opacities, ...)
+	picaso-data get stellar_grids ck04models   # download one optional product
+
+The rest of this page explains how to do each step by hand.
 
 How to get Required Data 
 ------------------------
@@ -221,7 +321,7 @@ Getting ``stsynphot`` Optional Stellar Data
 
 In order to get stellar spectra needed for many exoplanet PICASO has already installed for you the `stsynphot package <https://stsynphot.readthedocs.io/en/latest/>`_ which has several download options for stellar spectra. This package also requires setting an environment variable called ``$PYSYN_CDBS``. Below are instructions for getting the stellar data manually and setting the environment variable (note you can also use picaso auto download to get these data). 
 
-The Default for ``PICASO`` is Castelli-Kurucz Atlas: `ck04models <https://archive.stsci.edu/hlsps/reference-atlases/cdbs/grid/ck04models/>`_ but we recommend ``phoenix`` models for climate modeling. 
+The default for ``PICASO`` (since v5) is the ``phoenix`` grid, which ``picaso-data setup --bundle default-planet`` downloads. The Castelli-Kurucz Atlas `ck04models <https://archive.stsci.edu/hlsps/reference-atlases/cdbs/grid/ck04models/>`_ is a much smaller (20 MB) alternative: download it with ``picaso-data get stellar_grids ck04models`` and use it with ``star(..., database='ck04models')``. 
 
 Here is how you would do it with PICASO:
 

@@ -5,9 +5,9 @@
 #       extension: .py
 #       format_name: percent
 #       format_version: '1.3'
-#       jupytext_version: 1.19.1
+#       jupytext_version: 1.19.6
 #   kernelspec:
-#     display_name: pic312
+#     display_name: Python 3 (ipykernel)
 #     language: python
 #     name: python3
 # ---
@@ -192,3 +192,5 @@ albs+=[alb3]
 
 # %%
 jpi.show(jpi.spectrum([wno]*3, albs,labels, width=700))
+
+# %%

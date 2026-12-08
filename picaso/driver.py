@@ -4,10 +4,16 @@ release of PICASO 5. Please work with the developers if using this before the PI
 Authors: Natasha Batalha, Francisco Ardevol Martinez & Sierra Janson
 """
 from .justdoit import *
-from .justplotit import *
+from . import justplotit as jpi
+from .justplotit import mean_regrid
+from bokeh.layouts import row, column
+from bokeh.models import Div
+from bokeh.plotting import output_file, show
 from .parameterizations import Parameterize,cloud_averaging
+from .references import get_citations, _spectrum_functions
 
 import warnings
+import re
 import tomllib 
 import toml
 import shutil
@@ -16,15 +22,14 @@ from scipy import stats
 import scipy.interpolate as sci
 from scipy.special import erf
 import dill
-import dynesty
-import dynesty.utils
 from functools import partial
 import sys
-from schwimmbad import MPIPool,choose_pool
-dynesty.utils.pickle_module = dill
+from schwimmbad import MPIPool, MultiPool, choose_pool
 from astropy.io import fits
 import spectres
 import contextlib
+import urllib.parse
+from .references import cite
 
 #all these come from justdoit
 #import os
@@ -39,9 +44,62 @@ import contextlib
 # import dynesty
 
 
-chem_options = ['visscher', 'free', 'chemeq_on_the_fly','userfile', 'xarray_grid']
+chem_options = ['visscher', 'free', 'chemeq_on_the_fly','userfile', 'xarray_grid', 'sonora']
 cloud_options = ['brewster_grey', 'brewster_mie', 'virga', 'flex_fsed', 'hard_grey', 'userfile']
-pt_options = ['userfile','isothermal', 'knots', 'guillot', 'sonora_bobcat',  'madhu_seager_09_inversion','madhu_seager_09_noinversion', 'zj24', 'xarray_grid'] #, 'molliere_20', 'Kitzman_20', 
+pt_options = ['userfile','isothermal', 'knots', 'guillot', 'sonora',  'madhu_seager_09_inversion','madhu_seager_09_noinversion', 'zj23', 'xarray_grid'] #, 'molliere_20', 'Kitzman_20', 
+
+# climate options (see reference/input_tomls/climate.toml)
+climate_opacity_options = ['preweighted', 'resortrebin']
+climate_pt_options = ['isothermal', 'guillot', 'sonora', 'userfile', 'knots', 'zj23', 'madhu_seager_09_inversion', 'madhu_seager_09_noinversion'] #initial guess
+climate_chem_options = ['preweighted', 'visscher', 'chemeq_on_the_fly']
+# Mappings for climate chemistry methods to justdoit.inputs.atmosphere chem_method
+CLIMATE_CHEM_MAP = {
+    'visscher': 'visscher',
+    'chemeq_on_the_fly': 'on-the-fly'
+}
+
+
+def active_cloud_mie_condensates(config):
+    """Condensates whose Mie tables must be preloaded for the selected cloud types."""
+    clouds = config.get('clouds') or {}
+    condensates = []
+    for key, cloud_type in clouds.items():
+        if not key.endswith('_type') or cloud_type not in ('flex_fsed', 'brewster_mie'):
+            continue
+        cloud_name = key[:-5]  # cloud1_type -> cloud1
+        selected = clouds.get(cloud_name, {}).get(cloud_type, {})
+        condensate = selected.get('condensate')
+        if condensate and condensate not in condensates:
+            condensates.append(condensate)
+    return condensates
+
+# config path -> NASA Exoplanet Archive PSCompPars column, used by prefill_from_exoplanet_archive.
+# Archive units already match the template's (Rjup, Mjup, parsec, km/s, Rsun, AU, K, cgs logg, dex)
+ARCHIVE_TO_CONFIG = {
+    ('object', 'radius'):               'pl_radj',
+    ('object', 'mass'):                 'pl_bmassj',
+    ('object', 'distance'):             'sy_dist',
+    ('star', 'radius'):                 'st_rad',
+    ('star', 'semi_major'):             'pl_orbper',
+    ('star', 'grid', 'teff'):           'st_teff',
+    ('star', 'grid', 'logg'):           'st_logg',
+    ('star', 'grid', 'feh'):            'st_met',
+    ('temperature', 'isothermal', 'T'): 'pl_eqt',
+    ('temperature', 'guillot', 'Teq'):  'pl_eqt',
+}
+
+# PSCompPars columns returned (and filterable) by query_exoplanet_archive: column -> (description, unit)
+ARCHIVE_COLUMNS = {
+    'pl_radj':   ('Planet radius', 'Rjup'),
+    'pl_bmassj': ('Planet mass', 'Mjup'),
+    'pl_eqt':    ('Equilibrium temperature', 'K'),
+    'pl_orbper': ('Orbital period', 'days'),
+    'sy_dist':   ('Distance', 'parsec'),
+    'st_rad':    ('Star radius', 'Rsun'),
+    'st_teff':   ('Star effective temperature', 'K'),
+    'st_logg':   ('Star logg', 'cgs'),
+    'st_met':    ('Star metallicity', 'dex'),
+}
 
 # Mappings for observation types to picaso calculation types
 OBSERVATION_CALC_MAP = {
@@ -64,8 +122,12 @@ def run(driver_file=None,driver_dict=None,return_class=False):
     else: 
         raise Exception('Could not interpret either driver file or dictionary input')
     
+    #climate uses correlated-k opacities and its own config (see climate.toml)
+    if config['calc_type']=='climate':
+        return run_climate(driver_dict=config, return_class=return_class)
+
     #PRELOAD OPACITIES OR OPTICAL CONSTANTS
-    preload_cloud_miefs = find_values_for_key(config ,'condensate')
+    preload_cloud_miefs = active_cloud_mie_condensates(config) or None
     virga_mieff   = config['OpticalProperties'].get('virga_mieff',None)
     #if the above are both blank then this is just returning a set of functions
     model_dir = config['temperature'].get('xarray_grid',{}).get('model_dir',None)
@@ -96,15 +158,148 @@ def run(driver_file=None,driver_dict=None,return_class=False):
         #run retrieval
         output = retrieve(config, param_tools)
 
-    ### I made these # because they stopped the run fucntion from doing return out and wouldn't let me use my plot PT fucntion
-    elif config['calc_type']=='climate':
-        raise Exception('WIP not ready yet')
-        out = climate(config)
-    
     if return_class:
         return output ,picaso_class
-    else: 
+    else:
         return output
+
+def references(driver_file=None, driver_dict=None):
+    """
+    Get the DOI references for everything a driver (or climate) config will run,
+    without running any calculation: the radiative transfer for the spectrum
+    (`observation_type`), or the climate model, plus the ``pt_``/``chem_``/``cloud_``
+    parameterizations and stellar heterogeneity (if star.heterogeneity is on).
+
+    This statically reads the config the same way `driver.run` / `run_climate`
+    dispatch on it, and looks up the DOIs registered with the `@cite` decorator.
+    The driver does not call `inputs.approx`, so the spectrum uses its default
+    rt_method and Raman option. Functions without a citation are skipped.
+    The PICASO papers cited for every model are not included here
+    (see references.always_cite_references).
+
+    Parameters
+    ----------
+    driver_file : str
+        Path to a driver toml file (as used by driver.run)
+    driver_dict : dict
+        Already-loaded driver config (alternative to driver_file)
+
+    Returns
+    -------
+    dict
+        {'spectrum': {...}, 'climate': {...}, 'temperature': {...}, 'chemistry': {...}, 'clouds': {...}, 'star': {...}},
+        each {func_name: [doi,...]}. 'spectrum' is filled for calc_type spectrum/retrieval, 'climate'
+        for calc_type climate (both with qualified function names, e.g. 'picaso.fluxes.get_thermal_1d'),
+        'star' when star.heterogeneity is on. Toml-serializable, e.g. via toml.dump
+    """
+    if isinstance(driver_file,str):
+        with open(driver_file, "rb") as f:
+            config = tomllib.load(f)
+    elif isinstance(driver_dict,dict):
+        config = driver_dict
+    else:
+        raise Exception('Could not interpret either driver file or dictionary input')
+
+    dois = {'spectrum':{}, 'climate':{}, 'temperature':{}, 'chemistry':{}, 'clouds':{}, 'star':{}}
+
+    def add(section, func_name):
+        cites = list(get_citations(func_name))
+        if cites:
+            dois[section][func_name] = cites
+
+    calc_type = config.get('calc_type')
+    opacity_method = config.get('OpticalProperties', {}).get('opacity_method', '')
+    #spectrum: mirrors run/retrieve, which call picaso_class.spectrum(calculation=...) with the
+    #default approx() settings (the driver does not call approx)
+    if calc_type != 'climate' and config.get('observation_type'):
+        obs_type = config['observation_type']
+        calculation = OBSERVATION_CALC_MAP.get(obs_type, obs_type)
+        approx = inputs(calculation='planet').inputs['approx']
+        opacity_name = 'get_opacities_deq_onfly' if opacity_method == 'resortrebin' else ''
+        for func_name in _spectrum_functions('1d', calculation, approx['rt_method'],
+                                             approx['rt_params']['common']['raman'], opacity_name):
+            add('spectrum', func_name)
+
+    #climate: mirrors run_climate / inputs.climate, which records the same functions for Python runs
+    if calc_type == 'climate':
+        add('climate', 'picaso.justdoit.inputs.climate')
+        add('climate', 'picaso.fluxes.get_thermal_1d')
+        if config.get('irradiated', False) and config.get('climate', {}).get('rfacv', 0.0):
+            add('climate', 'picaso.fluxes.get_reflected_1d')
+        if opacity_method == 'resortrebin':
+            add('climate', 'picaso.optics.RetrieveCKs.mix_my_opacities_gasesfly')
+
+    #temperature: mirrors PT_handler's dispatch. userfile and sonora (sonora_bobcat is the
+    #old name) don't call a pt_ prefixed Parameterize method, everything else does
+    pt_type = config.get('temperature',{}).get('profile')
+    if pt_type and pt_type not in ('userfile','sonora','sonora_bobcat'):
+        func_name = f'pt_{pt_type}'
+        cites = list(get_citations(func_name))
+        if cites:
+            dois['temperature'][func_name] = cites
+
+    #chemistry: mirrors setup_climate_class's dispatch (atmosphere(chem_method=...)) for climate,
+    #and setup_spectrum_class's (a chem_ Parameterize method) otherwise
+    chem_type = config.get('chemistry',{}).get('method','')
+    if calc_type == 'climate':
+        climate_chem = {'visscher': 'picaso.justdoit.inputs.chemeq_visscher_2121',
+                        'chemeq_on_the_fly': 'picaso.justdoit.inputs.chemeq_on_the_fly'}
+        if chem_type in climate_chem:
+            add('chemistry', climate_chem[chem_type])
+    elif chem_type and chem_type not in ('userfile', 'sonora'):
+        func_name = f'chem_{chem_type}'
+        cites = list(get_citations(func_name))
+        if cites:
+            dois['chemistry'][func_name] = cites
+
+    #clouds: climate runs virga when cloudy=true (setup_climate_class); spectra
+    #mirror setup_spectrum_class's dispatch, one cloud_ function per cloud layer
+    cloud_config = config.get('clouds',None)
+    if calc_type == 'climate':
+        if config.get('cloudy', False):
+            add('clouds', 'picaso.justdoit.inputs.virga')
+    elif isinstance(cloud_config, dict):
+        cloud_names = [i.split('_type')[0] for i in cloud_config.keys() if 'type' in i]
+        for icld in cloud_names:
+            cld_type = cloud_config.get(f'{icld}_type')
+            if cld_type and cld_type != 'userfile':
+                func_name = f'cloud_{cld_type}'
+                cites = list(get_citations(func_name))
+                if cites:
+                    dois['clouds'][func_name] = cites
+
+    #star: unocculted stellar heterogeneity (transit light source effect), see setup_star
+    star_config = config.get('star', {})
+    if isinstance(star_config, dict) and star_config.get('heterogeneity', False) in (True, 'true', 'True'):
+        cites = list(get_citations('tlse'))
+        if cites:
+            dois['star']['tlse'] = cites
+
+    return dois
+
+def display_references(driver_file=None, driver_dict=None):
+    """
+    Show the papers for the parameterizations selected in a driver file, as a table
+    (feature, function, paper, DOI link), without running any calculation.
+
+    Same inputs as `references`, which returns the plain {section: {function: [doi, ...]}} dict.
+
+    Parameters
+    ----------
+    driver_file : str
+        Path to a driver toml file (as used by driver.run)
+    driver_dict : dict
+        Already-loaded driver config (alternative to driver_file)
+
+    Returns
+    -------
+    references.ReferenceTable
+        displays as a table in a notebook; also has .table, .dois and .to_bib(filename)
+    """
+    from .references import ReferenceTable, method_references, _resolve
+    funcs = [_resolve(func) for section in references(driver_file=driver_file, driver_dict=driver_dict).values()
+             for func in section]
+    return ReferenceTable(method_references([func for func in funcs if func]))
 
 def is_valid_astropy_unit(unit_str):
     try:
@@ -141,11 +336,14 @@ def convert_flux_units(xgrid, flux, to_f_unit, flux_err=None, xgrid_unit='cm^(-1
         If flux_err is None: returns converted flux.
         If flux_err is provided: returns tuple of (converted_flux, converted_flux_err).
     """
-    # 1. Setup the SourceSpectrum with actual flux
+    # Preserve statistically valid negative observed fluxes. Empirical1D clips
+    # them to zero by default, which would corrupt both the data and (through
+    # the old flux_converted / flux scaling below) their uncertainties.
     ST_SS = SourceSpectrum(
         Empirical1D, 
         points=xgrid * u.Unit(xgrid_unit), 
-        lookup_table=flux * u.Unit(f_unit)
+        lookup_table=flux * u.Unit(f_unit),
+        keep_neg=True,
     )
     
     # 2. Evaluate at the native waveset to get converted flux
@@ -157,11 +355,23 @@ def convert_flux_units(xgrid, flux, to_f_unit, flux_err=None, xgrid_unit='cm^(-1
     if (xgrid_unit == 'cm^(-1)') and (xgrid[1] > xgrid[0]):
         flux_converted = flux_converted[::-1]
 
-    # 4. Handle error conversion if provided
+    # 4. Handle error conversion if provided. Convert a unit-valued spectrum
+    # to obtain the wavelength-dependent multiplicative conversion factor;
+    # deriving it by dividing converted flux by input flux fails at zero flux
+    # and previously inherited synphot's negative-flux clipping.
     if flux_err is not None:
-        # Determine the exact wavelength-dependent scale factor applied by synphot
-        # (flux_converted / flux) handles any non-trivial per-pixel unit scaling
-        scale_factor = flux_converted.value / flux
+        unit_spectrum = SourceSpectrum(
+            Empirical1D,
+            points=xgrid * u.Unit(xgrid_unit),
+            lookup_table=np.ones_like(flux, dtype=float) * u.Unit(f_unit),
+            keep_neg=True,
+        )
+        scale_factor = unit_spectrum(
+            unit_spectrum.waveset,
+            flux_unit=u.Unit(to_f_unit),
+        ).value
+        if (xgrid_unit == 'cm^(-1)') and (xgrid[1] > xgrid[0]):
+            scale_factor = scale_factor[::-1]
         
         # Scale the error and attach the destination unit
         flux_err_converted = (flux_err * scale_factor) * u.Unit(to_f_unit)
@@ -510,33 +720,77 @@ def prior_finder(d):
     return sections
 
 def hypercube(u, fitpars,param_tools=None):
+    """Transform the unit cube; uniform bounds may be 'parameter.path +/- number'.
+
+    References use sampled values after any ``log = true`` conversion. Paths
+    are the keys returned by prior_finder (without the ``retrieval.`` prefix).
+    """
     x=np.empty(len(u))
-    for i,key in enumerate(fitpars.keys()):
-        if fitpars[key]['prior'] == 'uniform':
-            minn=fitpars[key]['uniform_kwargs']['min']
-            maxx=fitpars[key]['uniform_kwargs']['max']
-            x[i] = minn+(maxx-minn)*u[i]
-        elif fitpars[key]['prior'] == 'gaussian':
-            mean=fitpars[key]['gaussian_kwargs']['mean']
-            std=fitpars[key]['gaussian_kwargs']['std']
-            x[i]=stats.norm.ppf(u[i], loc=mean, scale=std)
-        elif fitpars[key]['prior'] == 'xarray_grid':
-            if param_tools is None:
-                raise ValueError("param_tools must be provided to hypercube to use xarray_grid prior")
-            param_name = key.split('.')[-1]
-            grid_name = param_tools.grid_name
-            grid_parameters_unique = param_tools.interp_params[grid_name]['grid_parameters_unique']
-            if param_name not in grid_parameters_unique:
-                raise ValueError(f"Parameter '{param_name}' not found in grid '{grid_name}' unique parameters.")
-            values = grid_parameters_unique[param_name]
-            minn = np.min(values)
-            maxx = np.max(values)
-            x[i] = minn + (maxx - minn) * u[i]
-        else:
-            raise Exception('Prior type not available')
-        if fitpars[key]['log'] == True or fitpars[key]['log'] == 'True':
-            x[i]=10**x[i]  
+    sampled = {}
+
+    def bound(value):
+        if not isinstance(value, str):
+            return value
+        match = re.fullmatch(
+            r'\s*([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)\s*(?:([+-])\s*(\d+(?:\.\d*)?|\.\d+)([eE][+-]?\d+)?)?\s*', value)
+        if match is None:
+            raise ValueError(f"Invalid prior bound {value!r}; use a parameter path optionally followed by + or - a number")
+        path, sign, number, exponent = match.groups()
+        if path not in fitpars:
+            raise ValueError(f"Unknown parameter {path!r} in prior bound {value!r}")
+        if path not in sampled:
+            raise KeyError(path)  # Defer until this parameter has been sampled.
+        offset = float(number + (exponent or '')) if number else 0.0
+        return sampled[path] + (-offset if sign == '-' else offset)
+
+    pending = list(enumerate(fitpars))
+    while pending:
+        deferred = []
+        for i, key in pending:
+            if fitpars[key]['prior'] == 'uniform':
+                try:
+                    minn = bound(fitpars[key]['uniform_kwargs']['min'])
+                    maxx = bound(fitpars[key]['uniform_kwargs']['max'])
+                except KeyError:
+                    deferred.append((i, key))
+                    continue
+                if not np.isfinite(minn) or not np.isfinite(maxx) or maxx < minn:
+                    raise ValueError(f"Invalid uniform prior bounds for {key}: [{minn}, {maxx}]")
+            # Keep the original parameter order in the returned vector.
+            x[i] = _sample_prior(u[i], key, fitpars, param_tools, minn if fitpars[key]['prior'] == 'uniform' else None,
+                                 maxx if fitpars[key]['prior'] == 'uniform' else None)
+            sampled[key] = x[i]
+        if len(deferred) == len(pending):
+            raise ValueError('Circular prior dependencies: ' + ', '.join(key for _, key in deferred))
+        pending = deferred
     return x
+
+
+def _sample_prior(u, key, fitpars, param_tools, minn=None, maxx=None):
+    """Sample one prior after resolving its bounds."""
+    if fitpars[key]['prior'] == 'uniform':
+        value = minn+(maxx-minn)*u
+    elif fitpars[key]['prior'] == 'gaussian':
+        mean=fitpars[key]['gaussian_kwargs']['mean']
+        std=fitpars[key]['gaussian_kwargs']['std']
+        value=stats.norm.ppf(u, loc=mean, scale=std)
+    elif fitpars[key]['prior'] == 'xarray_grid':
+        if param_tools is None:
+            raise ValueError("param_tools must be provided to hypercube to use xarray_grid prior")
+        param_name = key.split('.')[-1]
+        grid_name = param_tools.grid_name
+        grid_parameters_unique = param_tools.interp_params[grid_name]['grid_parameters_unique']
+        if param_name not in grid_parameters_unique:
+            raise ValueError(f"Parameter '{param_name}' not found in grid '{grid_name}' unique parameters.")
+        values = grid_parameters_unique[param_name]
+        minn = np.min(values)
+        maxx = np.max(values)
+        value = minn + (maxx - minn) * u
+    else:
+        raise Exception('Prior type not available')
+    if fitpars[key]['log'] == True or fitpars[key]['log'] == 'True':
+        value=10**value
+    return value
 
 
 def _wvl_offset_to_micron(wvl_offset, obs_key, config):
@@ -643,7 +897,9 @@ def process_model(resultx, resulty, data_dict=None, conv_dict=None, config=None,
 
     RV_config = _velocity_config(config, 'RV')
     if RV_config:
-        resulty = RV(resultx, resulty, **RV_config)
+        # RV expects wavelength; PICASO's spectrum grid is wavenumber (cm^-1).
+        # Passing wavenumber would reverse the physical velocity sign.
+        resulty = RV(1e4 / resultx, resulty, **RV_config)
 
     vrot_config = _velocity_config(config, 'vrot')
     if vrot_config:
@@ -765,7 +1021,9 @@ def MODEL(cube, fitpars, config, OPA, param_tools, DATA_DICT, retrieval=True,CON
             raise Exception (rf'Not a recognized observation_type. Options are: thermal fpfs_thermal albedo fpfs_reflected transit_depth reflected transmission. Input was {calculation}')
         
         picaso_class = setup_spectrum_class(config, opacity=OPA, param_tools=param_tools)
-        out = picaso_class.spectrum(OPA, full_output=True, 
+        # Retrieval likelihoods only need the spectrum. Avoid constructing
+        # PICASO's large diagnostic atmosphere payload for every evaluation.
+        out = picaso_class.spectrum(OPA, full_output=not retrieval,
                                     calculation=calculation)
 
         resultx = out['wavenumber']
@@ -1252,7 +1510,23 @@ def conv_non_uniform_R(model_flux, model_wl, R, obs_wl):
 
 def _resume_check_config(config):
     check = copy.deepcopy(config)
-    check.get('retrieval', {}).get('sampler', {}).pop('resume', None)
+    allowed_resume_differences = [
+        ('retrieval', 'mpi'),
+        ('retrieval', 'processes'),
+        ('retrieval', 'maxtasksperchild'),
+        ('retrieval', 'sampler', 'resume'),
+        ('retrieval', 'sampler', 'run_kwargs', 'dlogz'),
+    ]
+
+    for keys in allowed_resume_differences:
+        section = check
+        for key in keys[:-1]:
+            section = section.get(key, {})
+            if not isinstance(section, dict):
+                break
+        else:
+            section.pop(keys[-1], None)
+
     return check
 
 SAMPLER_REGISTRY = {}
@@ -1263,8 +1537,19 @@ def register_sampler(name):
         return func
     return decorator
 
+@cite('10.1093/mnras/staa278', feature='Retrieval sampler (dynesty)')
 @register_sampler('dynesty')
 def run_dynesty(config, loglike_fn, hypercube_fn, ndims, pool, prior_config):
+    try:
+        import dynesty
+        import dynesty.utils
+    except ImportError as exc:
+        raise ImportError(
+            "The Dynesty sampler is optional. Install it with "
+            "`pip install 'picaso[dynesty]'`."
+        ) from exc
+    dynesty.utils.pickle_module = dill
+
     checkpoint_file = config['InputOutput']['retrieval_output']+'/dynesty.save'
     sampler_args = prior_config['sampler']['sampler_kwargs'].copy()
     
@@ -1288,6 +1573,7 @@ def run_dynesty(config, loglike_fn, hypercube_fn, ndims, pool, prior_config):
                        **run_args)
     return sampler
 
+@cite('10.21105/joss.03001', feature='Retrieval sampler (UltraNest)')
 @register_sampler('ultranest')
 def run_ultranest(config, loglike_fn, hypercube_fn, ndims, pool, prior_config):
     """
@@ -1295,7 +1581,13 @@ def run_ultranest(config, loglike_fn, hypercube_fn, ndims, pool, prior_config):
     instead ultranest should be run via mpiexec -np num_procs python script.py 
     which supports either local and cluster machines and will force mpi=True
     """
-    import ultranest
+    try:
+        import ultranest
+    except ImportError as exc:
+        raise ImportError(
+            "The UltraNest sampler is optional. Install it with "
+            "`pip install 'picaso[ultranest]'`."
+        ) from exc
     fitpars = prior_finder(prior_config)
     param_names = list(fitpars.keys())
     
@@ -1319,12 +1611,57 @@ def run_ultranest(config, loglike_fn, hypercube_fn, ndims, pool, prior_config):
     sampler.run(**run_args)
     return sampler
 
+@cite('10.1093/mnras/stad2441', feature='Retrieval sampler (nautilus)')
+@register_sampler('nautilus')
+def run_nautilus(config, loglike_fn, hypercube_fn, ndims, pool, prior_config):
+    """Run a retrieval with the Nautilus importance nested sampler."""
+    try:
+        from nautilus import Sampler
+    except ImportError as exc:
+        raise ImportError(
+            "The Nautilus sampler requires the optional 'nautilus-sampler' "
+            "package. Install it with `pip install 'picaso[nautilus]'`."
+        ) from exc
+
+    checkpoint_file = os.path.join(
+        config['InputOutput']['retrieval_output'], 'nautilus.hdf5'
+    )
+    sampler_args = prior_config['sampler'].get('sampler_kwargs', {}).copy()
+    run_args = prior_config['sampler'].get('run_kwargs', {}).copy()
+    resume = prior_config['sampler'].get('resume', False)
+
+    managed_args = {
+        'prior', 'likelihood', 'n_dim', 'pool', 'filepath', 'resume'
+    }
+    conflicts = managed_args.intersection(sampler_args)
+    if conflicts:
+        names = ', '.join(sorted(conflicts))
+        raise ValueError(
+            f'Nautilus sampler_kwargs contains PICASO-managed option(s): {names}'
+        )
+
+    run_args.setdefault('verbose', True)
+    sampler = Sampler(
+        hypercube_fn,
+        loglike_fn,
+        n_dim=ndims,
+        pool=pool,
+        filepath=checkpoint_file,
+        resume=resume,
+        **sampler_args,
+    )
+    sampler.run(**run_args)
+    return sampler
+
 def check_resume_exists(code, retrieval_output):
     if code.lower() == 'dynesty':
         checkpoint_file = os.path.join(retrieval_output, 'dynesty.save')
         return os.path.exists(checkpoint_file)
     elif code.lower() == 'ultranest':
         checkpoint_file = os.path.join(retrieval_output, 'results', 'points.hdf5')
+        return os.path.exists(checkpoint_file)
+    elif code.lower() == 'nautilus':
+        checkpoint_file = os.path.join(retrieval_output, 'nautilus.hdf5')
         return os.path.exists(checkpoint_file)
     else:
         return False
@@ -1355,7 +1692,7 @@ def retrieve(config=None, param_tools=None, driver_file=None):
         raise Exception('config and driver_file are None. Please specify one or the other')
     
     if not param_tools: 
-        preload_cloud_miefs = find_values_for_key(config ,'condensate')
+        preload_cloud_miefs = active_cloud_mie_condensates(config) or None
         virga_mieff   = config['OpticalProperties'].get('virga_mieff',None)
         model_dir = config['temperature'].get('xarray_grid',{}).get('model_dir',None)
         param_tools = Parameterize(load_cld_optical=preload_cloud_miefs,
@@ -1409,15 +1746,25 @@ def retrieve(config=None, param_tools=None, driver_file=None):
     
 
     @contextlib.contextmanager
-    def maybe_pool(mpi, processes):
+    def maybe_pool(mpi, processes, maxtasksperchild=None):
         if not mpi and processes == 1:
             yield None
+        elif not mpi:
+            with MultiPool(
+                processes=processes,
+                maxtasksperchild=maxtasksperchild,
+            ) as pool:
+                yield pool
         else:
             with choose_pool(mpi=mpi, processes=processes) as pool:
                 yield pool
 
     # Dynamic pool allocation using maybe_pool
-    with maybe_pool(mpi, processes) as pool:
+    with maybe_pool(
+        mpi,
+        processes,
+        maxtasksperchild=prior_config.get('maxtasksperchild'),
+    ) as pool:
         
         # If MPI is selected, worker nodes must wait here
         if mpi and pool is not None and hasattr(pool, 'is_master') and not pool.is_master():
@@ -1466,7 +1813,7 @@ def check_model_samples(config, N=100, samples=None,full_likelihood=False):
         method=config['OpticalProperties']['opacity_method'], #resampled, preweighted, resortrebin
         **config['OpticalProperties']['opacity_kwargs'] #additonal inputs 
         )
-    preload_cloud_miefs = find_values_for_key(config ,'condensate')
+    preload_cloud_miefs = active_cloud_mie_condensates(config) or None
     virga_mieff   = config['OpticalProperties'].get('virga_mieff',None)
     model_dir = config['temperature'].get('xarray_grid',{}).get('model_dir',None)
     param_tools = Parameterize(load_cld_optical=preload_cloud_miefs,
@@ -1493,6 +1840,35 @@ def check_model_samples(config, N=100, samples=None,full_likelihood=False):
 
         return models, thetas, profiles
 
+def _object_quantity(object_config, key):
+    """
+    (value, astropy unit) of object.gravity, object.mass or object.radius, or (None, None)
+    if it is not given. A missing entry and a blank value ('', as TOML has no null) both
+    count as not given, so a config can leave gravity blank when mass and radius are set.
+    """
+    entry = object_config.get(key) or {}
+    value = entry.get('value')
+    if value is None or (isinstance(value, str) and value.strip() == ''):
+        return None, None
+    unit = entry.get('unit')
+    return value, (None if unit is None else u.Unit(unit))
+
+
+def _validate_object_gravity_config(object_config):
+    """Gravity must be given either directly or through mass and radius, but not all three at once."""
+    gravity, mass, radius = (_object_quantity(object_config, key)[0] for key in ('gravity', 'mass', 'radius'))
+    if gravity is not None and mass is not None and radius is not None:
+        raise ValueError(
+            'Object gravity is over-specified: gravity, mass, and radius are all set. '
+            'Give gravity, or mass and radius, and leave the other blank.'
+        )
+    if gravity is None and (mass is None or radius is None):
+        raise ValueError(
+            'Object gravity is under-specified: give gravity, or both mass and radius '
+            '(leave the others blank).'
+        )
+
+
 def setup_spectrum_class(config, opacity, param_tools, stage=None):
 
     if isinstance(opacity,type(None)):
@@ -1517,13 +1893,12 @@ def setup_spectrum_class(config, opacity, param_tools, stage=None):
     phase_kwargs = config['geometry'].get('phase_kwargs', {})
     A.phase_angle(rad,**phase_kwargs) #input the radian angle of the event/geometry of browndwarf/planet
 
-    A.gravity(gravity     = config['object'].get('gravity', {}).get('value',None), 
-            gravity_unit= u.Unit(config['object'].get('gravity', {}).get('unit',None)), 
-            radius      = config['object'].get('radius', {}).get('value',None), 
-            radius_unit = u.Unit(config['object'].get('radius', {}).get('unit',None)),
-            mass        = config['object'].get('mass', {}).get('value',None), 
-            mass_unit   = u.Unit(config['object'].get('mass', {}).get('unit',None)) 
-            )
+    _validate_object_gravity_config(config['object'])
+    #at most two of gravity, mass, and radius are given; a missing or blank one is passed as None
+    kwargs = {}
+    for key in ['gravity', 'radius', 'mass']:
+        kwargs[key], kwargs[f'{key}_unit'] = _object_quantity(config['object'], key)
+    A.gravity(**kwargs)
 
     if stage == 'object':
         return A
@@ -1531,38 +1906,7 @@ def setup_spectrum_class(config, opacity, param_tools, stage=None):
 
     
     if irradiated: #calculating spectrum for a planet by defining star properties
-        typestar = config['star'].get('type')
-        
-        #check if userfile is requested
-        if typestar=='userfile':
-            filename = config['star'].get('userfile',{}).get('filename',None)
-            if os.path.exists(str(filename)): #file with wavelength and flux 
-                w_unit=config['star']['userfile'].get('w_unit')
-                f_unit=config['star']['userfile'].get('f_unit')
-            else: 
-                raise Exception('Stellar path provided does not exist ')
-        else: #properties of star 
-            w_unit=None
-            f_unit=None
-            filename=None
-            temp= config['star'].get('grid',{}).get('teff',None) #temperature of star
-            metal= config['star'].get('grid',{}).get('feh',None) #metallicity of star
-            logg= config['star'].get('grid',{}).get('logg',None) #log gravity of star
-            database= config['star'].get('grid',{}).get('database',None) #specify database
-
-        A.star(opacity,
-               temp=temp, 
-               metal=metal, 
-               logg=logg ,
-               database=database,
-               radius = config['star'].get('radius', {}).get('value',None), 
-               radius_unit= u.Unit(config['star'].get('radius', {}).get('unit',None)),
-               semi_major=config['star'].get('semi_major', {}).get('value',None), 
-               semi_major_unit = u.Unit(config['star'].get('semi_major', {}).get('unit',None)), 
-               filename=filename, 
-               w_unit=w_unit, 
-               f_unit=f_unit
-               ) 
+        setup_star(config, A, opacity)
         if stage == 'star':
             return A
     #WIP TODO: A.surface_reflect()
@@ -1585,12 +1929,20 @@ def setup_spectrum_class(config, opacity, param_tools, stage=None):
         df_cleaned = df_mixingratio.drop(columns=['temperature', 'pressure'])
         df_mixingratio = pd.merge(A.inputs['atmosphere']['profile'].loc[:,['temperature', 'pressure']], 
                                   df_cleaned, left_index=True, right_index=True, how='inner')
+    elif chem_type == 'sonora':
+        #keep the abundances of the Sonora model set by temperature.profile='sonora'
+        df_mixingratio = A.inputs['atmosphere']['profile']
+        gases = [i for i in df_mixingratio.columns if i not in ('pressure', 'temperature', 'kz')]
+        if (pt_config.get('profile') not in ('sonora', 'sonora_bobcat')) or (len(gases) == 0):
+            raise Exception("chemistry.method='sonora' uses the abundances of the Sonora model, so it needs "
+                            "temperature.profile='sonora' with a grid that saves chemistry (diamondback, elfowl, flameskimmer) "
+                            "and temperature.sonora.chem='model' (or left blank)")
     elif chem_type!='': 
         chemistry_function = getattr(param_tools, f'chem_{chem_type}')
         df_mixingratio  = chemistry_function(**chem_config[chem_type].get('grid_kwargs',chem_config[chem_type]))#note, this includes P and T already
     
-    #set final with chem
-    A.atmosphere(df = df_mixingratio)
+    #set final with chem. optional exclude_mol removes molecule opacity (e.g. for leave-one-out contributions)
+    A.atmosphere(df = df_mixingratio, exclude_mol=chem_config.get('exclude_mol',None))
     if stage == 'chemistry':
         return A
     # clouds 
@@ -1620,6 +1972,218 @@ def setup_spectrum_class(config, opacity, param_tools, stage=None):
 
     return A
 
+def setup_star(config, picaso_class, opacity):
+    """
+    Adds the host star in config['star'] to a picaso inputs class.
+    Shared by setup_spectrum_class and setup_climate_class.
+    """
+    typestar = config['star'].get('type')
+
+    #defaults for the userfile option
+    temp, metal, logg = None, None, None
+    database = 'phoenix'
+
+    #check if userfile is requested
+    if typestar=='userfile':
+        filename = config['star'].get('userfile',{}).get('filename',None)
+        if os.path.exists(str(filename)): #file with wavelength and flux
+            w_unit=config['star']['userfile'].get('w_unit')
+            f_unit=config['star']['userfile'].get('f_unit')
+        else:
+            raise Exception('Stellar path provided does not exist ')
+    else: #properties of star
+        w_unit=None
+        f_unit=None
+        filename=None
+        temp= config['star'].get('grid',{}).get('teff',None) #temperature of star
+        metal= config['star'].get('grid',{}).get('feh',None) #metallicity of star
+        logg= config['star'].get('grid',{}).get('logg',None) #log gravity of star
+        database= config['star'].get('grid',{}).get('database',None) #specify database
+
+    picaso_class.star(opacity,
+           temp=temp,
+           metal=metal,
+           logg=logg ,
+           database=database,
+           radius = config['star'].get('radius', {}).get('value',None),
+           radius_unit= u.Unit(config['star'].get('radius', {}).get('unit',None)),
+           semi_major=config['star'].get('semi_major', {}).get('value',None),
+           semi_major_unit = u.Unit(config['star'].get('semi_major', {}).get('unit',None)),
+           filename=filename,
+           w_unit=w_unit,
+           f_unit=f_unit
+           )
+
+    #unocculted stellar heterogeneity (transit light source effect, Rackham+2018). Off by default.
+    #only changes transit depths, and needs a stellar grid (see justdoit.inputs.tlse)
+    if config['star'].get('heterogeneity', False) in (True, 'true', 'True'):
+        if typestar == 'userfile':
+            raise Exception("star.heterogeneity=true needs star.type='grid': stellar heterogeneity "
+                            "uses stellar grid models, not a userfile")
+        tlse = config['star'].get('tlse', {})
+        blank_none = lambda value: None if value in ('', None) else value
+        picaso_class.tlse(opacity,
+                          fhet=blank_none(tlse.get('fhet')) or 0.0,
+                          thet=blank_none(tlse.get('thet')),
+                          tphot=blank_none(tlse.get('tphot')))
+    return picaso_class
+
+def climate_opacity(config):
+    """
+    Opens the correlated-k opacities for a climate config.
+    For climate runs OpticalProperties.opacity_file points to the ck tables (ck_db in opannection):
+    a preweighted hdf5 file, or a directory of by-molecule tables for resortrebin
+    ('' uses the picaso default directory).
+    """
+    optical = config['OpticalProperties']
+    method = optical['opacity_method']
+    if method not in climate_opacity_options:
+        raise Exception(f'Climate calculations need correlated-k opacities. opacity_method must be one of {climate_opacity_options}, not {method}')
+    ck_db = optical.get('opacity_file') or None
+    if (method == 'preweighted') and (ck_db is None):
+        raise Exception('opacity_method=preweighted requires opacity_file to point to a preweighted ck table')
+    return opannection(ck_db=ck_db, method=method, **optical.get('opacity_kwargs',{}))
+
+def setup_climate_class(config, opacity=None, param_tools=None):
+    """
+    Sets up, but does not run, a climate calculation from a climate config (see reference/input_tomls/climate.toml).
+    Run the returned class with picaso_class.climate(opacity, **kwargs), or use run_climate to do both.
+
+    Parameters
+    ----------
+    config : dict
+        Climate config (e.g., loaded climate.toml)
+    opacity : class
+        Correlated-k opacity connection (justdoit.opannection with method preweighted or resortrebin).
+        If None, it is opened from config['OpticalProperties'] with climate_opacity
+    param_tools : class
+        Parameterize class used to compute the initial temperature guess. If None, a new one is created.
+
+    Returns
+    -------
+    picaso.justdoit.inputs
+        Climate class ready to run
+    """
+    if opacity is None:
+        opacity = climate_opacity(config)
+    if param_tools is None:
+        param_tools = Parameterize()
+
+    irradiated = config.get('irradiated', False)
+    if not irradiated:
+        A = inputs(calculation='browndwarf', climate=True) #if it isn't irradiated we are calculating a browndwarf
+    else:
+        A = inputs(calculation='planet', climate=True) #if irradiated we are calculating a planet
+
+    #gravity: if both mass and radius are given gravity is computed from them
+    object_config = config['object']
+    _validate_object_gravity_config(object_config)
+    kwargs = {}
+    for key in ['gravity', 'radius', 'mass']:
+        value, unit = _object_quantity(object_config, key)
+        if value is not None:
+            kwargs[key], kwargs[f'{key}_unit'] = value, unit
+    A.gravity(**kwargs)
+
+    #effective temperature (brown dwarf) or intrinsic temperature (planet)
+    teff = object_config['teff']
+    A.effective_temp((teff['value']*u.Unit(teff.get('unit','K'))).to(u.K, equivalencies=u.temperature()).value)
+
+    if irradiated:
+        setup_star(config, A, opacity)
+
+    #initial guess of the temperature profile
+    df_guess = PT_handler(config['temperature'], A, param_tools)
+    df_guess = df_guess.sort_values('pressure')
+    #climate needs float arrays (e.g., an isothermal guess with an integer T)
+    pressure = df_guess['pressure'].values.astype(float)
+    temp_guess = df_guess['temperature'].values.astype(float)
+
+    climate_config = config.get('climate', {})
+    rcb_guess = climate_config.get('rcb_guess')
+    if (rcb_guess is None) or not (0 < rcb_guess < len(pressure)-1):
+        raise Exception(f'climate.rcb_guess must be a level index between 1 and {len(pressure)-2} for the {len(pressure)} level pressure grid. Got: {rcb_guess}')
+    A.inputs_climate(temp_guess=temp_guess, pressure=pressure,
+                     rcb_guess=int(rcb_guess),
+                     rfacv=climate_config.get('rfacv', 0.0),
+                     rfaci=climate_config.get('rfaci', 1),
+                     moistgrad=climate_config.get('moistgrad', False))
+
+    #chemistry: preweighted ck tables already include the chemistry
+    chem_config = config.get('chemistry', {})
+    chem_type = chem_config.get('method', 'preweighted')
+    opacity_method = config['OpticalProperties']['opacity_method']
+    if chem_type == 'preweighted':
+        if opacity_method != 'preweighted':
+            raise Exception("chemistry.method='preweighted' requires OpticalProperties.opacity_method='preweighted'. To compute chemistry on the fly with resortrebin, choose chemistry.method visscher or chemeq_on_the_fly")
+    elif chem_type in CLIMATE_CHEM_MAP:
+        if opacity_method != 'resortrebin':
+            raise Exception(f"chemistry.method='{chem_type}' requires OpticalProperties.opacity_method='resortrebin'. Preweighted ck tables already include their chemistry (use chemistry.method='preweighted')")
+        chem_params = chem_config.get(chem_type, {})
+        cto = {'cto_relative': chem_params['cto_relative']} if 'cto_relative' in chem_params else {'cto_absolute': chem_params['cto_absolute']}
+        A.atmosphere(mh=10**chem_params['log_mh'], chem_method=CLIMATE_CHEM_MAP[chem_type],
+                     no_ph3=chem_config.get('no_ph3', False),
+                     cold_trap=chem_config.get('cold_trap', False),
+                     vol_rainout=chem_config.get('vol_rainout', False),
+                     **cto)
+    else:
+        raise Exception(f'Climate chemistry method {chem_type} is not available. Options are: {climate_chem_options}')
+
+    #clouds: in a climate run virga only stages its inputs here, the cloud is recomputed every iteration
+    if config.get('cloudy', False):
+        A.virga(**config['clouds']['virga'])
+
+    return A
+
+def run_climate(driver_file=None, driver_dict=None, return_class=False):
+    """
+    Reads a climate config (see reference/input_tomls/climate.toml), sets up the climate
+    class and runs the climate model.
+
+    Parameters
+    ----------
+    driver_file : str
+        Path to a climate toml file
+    driver_dict : dict
+        Already-loaded climate config (alternative to driver_file)
+    return_class : bool
+        If True, also returns the picaso climate class (needed for e.g. justdoit.output_xarray)
+
+    Returns
+    -------
+    dict, or (dict, picaso.justdoit.inputs) if return_class
+        Output of picaso_class.climate
+    """
+    if isinstance(driver_file,str):
+        with open(driver_file, "rb") as f:
+            config = tomllib.load(f)
+    elif isinstance(driver_dict,dict):
+        config = driver_dict
+    else:
+        raise Exception('Could not interpret either driver file or dictionary input')
+    #resolve_default_paths returns a copy, so pruning the UI-only option lists leaves the input untouched
+    config = prune_dict_by_key(resolve_default_paths(config), '_options')
+
+    opacity = climate_opacity(config)
+    picaso_class = setup_climate_class(config, opacity)
+
+    climate_config = config.get('climate', {})
+    output = picaso_class.climate(opacity,
+                                  save_all_profiles=climate_config.get('save_all_profiles', False),
+                                  with_spec=climate_config.get('with_spec', False),
+                                  verbose=climate_config.get('verbose', True))
+
+    climate_output = config.get('InputOutput', {}).get('climate_output', '')
+    if climate_output:
+        if not climate_config.get('with_spec', False):
+            raise Exception('InputOutput.climate_output requires climate.with_spec=true so the full output can be saved')
+        output_xarray(output, picaso_class, savefile=climate_output)
+
+    if return_class:
+        return output, picaso_class
+    else:
+        return output
+
 
 def PT_handler(pt_config, picaso_class, param_tools): #WIP
     type = pt_config['profile']
@@ -1630,12 +2194,14 @@ def PT_handler(pt_config, picaso_class, param_tools): #WIP
         kwargs = pt_config['userfile'].get('pd_kwargs', {})
         pt_df = pd.read_csv(filename, **kwargs)
 
-    elif type == 'sonora_bobcat':
-        #sonora bobcat grid pt profile from picaso-data
-        params = pt_config.get('sonora_bobcat', {})
-        #call picaso's sonora function with parameters
+    elif type in ('sonora', 'sonora_bobcat'):
+        #Sonora grid model (bobcat, diamondback, elfowl, flameskimmer) from picaso-data.
+        #'sonora_bobcat' is the old name of this option and is still read
+        params = {k:v for k, v in pt_config.get(type, {}).items() if not k.endswith('_options')}
+        params['sonora_path'] = params.get('sonora_path', '').replace('_default_', os.getenv('picaso_refdata', ''))
         picaso_class.sonora(**params)
-        #the resulting pt profile is stored inside a.inputs['atmosphere']['profile']
+        #the profile (and the grid chemistry, for chem='model') is stored inside inputs['atmosphere']['profile']
+        #a Diamondback cloud (fsed) is kept unless the config also has a [clouds] section
         pt_df = picaso_class.inputs['atmosphere']['profile']
     
     elif type == 'xarray_grid':
@@ -1877,7 +2443,7 @@ def plot_pt(picaso_output):
 
 def plot_cloud(picaso_output):
     full_output = picaso_output['full_output']
-    fig = jpi.cloud(full_output)
+    fig = jpi.cloud(full_output, backend='bokeh') #bokeh so it can be added to the dashboard layout
     return fig
 
 def plot_mr(picaso_output):
@@ -1899,8 +2465,14 @@ def prune_dict_by_key(obj, sequence):
     for v in obj.values():
         if isinstance(v, dict):
             prune_dict_by_key(v, sequence)
-            
+
     return obj
+
+def wipe_config(config):
+    """Return a copy of config with every value blanked, keeping all keys (and units)."""
+    if isinstance(config, dict):
+        return {k: v if k == 'unit' else wipe_config(v) for k, v in config.items()}
+    return [] if isinstance(config, list) else ''
 
 def load_template_config():
     master_driver = os.path.join(os.getenv('picaso_refdata'), 'input_tomls', 'driver.toml')
@@ -1910,13 +2482,116 @@ def load_template_config():
     config['OpticalProperties']['opacity_file']=config['OpticalProperties']['opacity_file'].replace('_default_',os.getenv('picaso_refdata'))
     config['OpticalProperties']['virga_mieff']=config['OpticalProperties']['virga_mieff'].replace('_default_',os.getenv('picaso_refdata'))
     config['temperature']['userfile']['filename'] =config['temperature']['userfile']['filename'].replace('_default_',os.getenv('picaso_refdata'))
-    config['temperature']['sonora_bobcat']['sonora_path'] =config['temperature']['sonora_bobcat']['sonora_path'].replace('_default_',os.getenv('picaso_refdata'))
+    config['temperature']['sonora']['sonora_path'] =config['temperature']['sonora']['sonora_path'].replace('_default_',os.getenv('picaso_refdata'))
     config['chemistry']['userfile']['filename'] =config['chemistry']['userfile']['filename'].replace('_default_',os.getenv('picaso_refdata'))
     config['clouds']['cloud1']['userfile']['filename'] =config['clouds']['cloud1']['userfile']['filename'].replace('_default_',os.getenv('picaso_refdata'))
 
     return config
 
-def load_config(driver_file): 
+def resolve_default_paths(config, refdata=None):
+    """Replaces the `_default_` placeholder in every string of a config with the reference data directory."""
+    refdata = refdata or os.getenv('picaso_refdata')
+    if isinstance(config, dict):
+        return {k: resolve_default_paths(v, refdata) for k, v in config.items()}
+    if isinstance(config, list):
+        return [resolve_default_paths(v, refdata) for v in config]
+    if isinstance(config, str):
+        return config.replace('_default_', refdata)
+    return config
+
+def load_climate_template_config():
+    """Loads reference/input_tomls/climate.toml with `_default_` paths resolved and the _options lists removed."""
+    master_climate = os.path.join(os.getenv('picaso_refdata'), 'input_tomls', 'climate.toml')
+    with open(master_climate, "rb") as f:
+        config = tomllib.load(f)
+    config = prune_dict_by_key(config,'_options')
+    return resolve_default_paths(config)
+
+def load_config(driver_file):
     with open(driver_file, "rb") as f:
         config = tomllib.load(f)
     return config
+
+def query_exoplanet_archive(planet_name=None, limit=50, **ranges):
+    """
+    Search the NASA Exoplanet Archive's Planetary Systems Composite Parameters (PSCompPars) table.
+
+    Parameters
+    ----------
+    planet_name : str, optional
+        Part of the planet name, ignoring case (e.g. 'wasp-39' matches 'WASP-39 b')
+    limit : int or None
+        Maximum number of planets returned, in alphabetical order (default 50; None for all)
+    **ranges : (min, max)
+        Bounds on any ARCHIVE_COLUMNS column, e.g. pl_radj=(0.5, 0.6). Use None for an open end.
+
+    Returns
+    -------
+    pandas.DataFrame
+        pl_name, hostname and the ARCHIVE_COLUMNS columns of the matching planets (empty if none match)
+
+    Examples
+    --------
+    >>> query_exoplanet_archive(pl_radj=(0.5, 0.6), pl_bmassj=(1.1, 1.2))
+    """
+    conditions = []
+    if planet_name:
+        name = planet_name.strip().lower().replace("'", "''")
+        conditions.append(f"lower(pl_name) like '%{name}%'")
+    for column, (low, high) in ranges.items():
+        if column not in ARCHIVE_COLUMNS:
+            raise ValueError(f"Cannot filter on '{column}'. Choose from: {', '.join(ARCHIVE_COLUMNS)}")
+        if low is not None:
+            conditions.append(f"{column} >= {float(low)}")
+        if high is not None:
+            conditions.append(f"{column} <= {float(high)}")
+
+    top = '' if limit is None else f'top {int(limit)} '
+    query = f"select {top}pl_name,hostname,{','.join(ARCHIVE_COLUMNS)} from PSCompPars"
+    if conditions:
+        query += ' where ' + ' and '.join(conditions)
+    query += ' order by pl_name'
+    url = 'https://exoplanetarchive.ipac.caltech.edu/TAP/sync?format=csv&query=' + urllib.parse.quote(query)
+    return pd.read_csv(url)
+
+def find_exoplanet(planet_name):
+    """
+    The PSCompPars row of one planet, from its name (ignoring case). A partial name is
+    enough if it matches a single planet, e.g. 'wasp-39' finds 'WASP-39 b'.
+    """
+    matches = query_exoplanet_archive(planet_name, limit=None)  # all of them, so an exact match is never cut off
+    if matches.empty:
+        raise ValueError(f"No planet found for '{planet_name}' in the Planetary Systems "
+                         "Composite Parameters catalog. Please try again.")
+    exact = matches[matches['pl_name'].str.lower() == planet_name.strip().lower()]
+    if len(exact) == 1 or len(matches) == 1:
+        return (exact if len(exact) == 1 else matches).iloc[0]
+    shown = ', '.join(matches['pl_name'][:10]) + (', ...' if len(matches) > 10 else '')
+    raise ValueError(f"'{planet_name}' matches several planets: {shown}. Please give the full name.")
+
+def prefill_from_exoplanet_archive(planet, config):
+    """
+    Return a wiped copy of config filled only with PSCompPars values for one planet.
+
+    Parameters
+    ----------
+    planet : str or pandas.Series
+        Planet name (see find_exoplanet), or a row of the table returned by query_exoplanet_archive
+    config : dict
+        Config whose keys are kept, e.g. load_template_config()
+    """
+    row = planet if isinstance(planet, pd.Series) else find_exoplanet(planet)
+
+    filled = wipe_config(config)
+    for (*parents, key), column in ARCHIVE_TO_CONFIG.items():
+        section = filled
+        for p in parents:
+            section = section.get(p, {})
+        if key not in section or pd.isna(row[column]):
+            continue  # not in this config, or no archive value
+        value = float(row[column])
+        if isinstance(section[key], dict):
+            section[key]['value'] = value
+        else:
+            section[key] = value
+    return filled

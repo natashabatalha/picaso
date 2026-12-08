@@ -1,15 +1,18 @@
-from .atmsetup import ATMSETUP, convert_to_simple, normalize_exclude_mol
-from .fluxes import get_reflected_3d , get_thermal_1d, get_thermal_3d, get_reflected_SH, get_thermal_SH,get_transit_1d, tidal_flux
+from .atmsetup import ATMSETUP, convert_to_simple, normalize_exclude_mol, is_gas_species
+from .fluxes import get_reflected_3d , get_thermal_1d, get_thermal_3d, get_reflected_SH, get_thermal_SH,get_transit_1d, get_transit_3d, tidal_flux, SIGMA_SB
 from .fluxes_noalloc import get_reflected_1d
 
 from .climate import  namedtuple,run_chemeq_climate_workflow,run_diseq_climate_workflow
+from .climate_log import ClimateReporter
 
 
 from .wavelength import get_cld_input_grid
+from .sonora import (SONORA_GRIDS, sonora_grid_options, find_sonora_spectrum, read_sonora_spectrum,
+                     read_sonora_model, find_sonora_cloud, read_diamondback_pt, read_diamondback_cld, _detect_sonora_grid, _nearest_sonora_model)
 from .optics import RetrieveOpacities, RetrieveOpacitiesHDF5, compute_opacity, RetrieveCKs
-from .disco import get_angles_1d, get_angles_3d, get_phase_quadrature, compute_disco, compress_disco, compress_thermal
+from .disco import get_angles_1d, get_angles_3d, get_phase_quadrature, compute_disco, compress_disco, compress_thermal, compute_transit_disco
 from .justplotit import numba_cumsum, mean_regrid
-from .build_3d_input import regrid_xarray
+from .build_3d_input import regrid_xarray, regrid_transit
 
 try:
     from nimbus import Nimbus
@@ -22,6 +25,7 @@ from numpy import exp, sqrt,log
 from numba import jit,njit
 from scipy.io import FortranFile
 import re
+import gzip
 
 import os
 import glob
@@ -30,7 +34,9 @@ import numpy as np
 _trapz = np.trapezoid if hasattr(np, 'trapezoid') else np.trapz
 import pandas as pd
 import copy
+import functools
 import json
+import tempfile
 import warnings
 
 from synphot.models import Empirical1D
@@ -44,11 +50,13 @@ import math
 import xarray as xr
 from joblib import Parallel, delayed, cpu_count
 import h5py
+from .references import cite, ReferenceTable, method_references, opacity_references, _load_references
 
 # #testing error tracker
 # from loguru import logger 
 __refdata__ = os.environ.get('picaso_refdata')
-__version__ = '4.1'
+from ._version import __version__
+from . import paths as _paths
 
 LODDERS2020_C_TO_O = 0.54939759398
 
@@ -92,9 +100,11 @@ def _warn_for_exclude_requests(atm, exclude_mol, opacityclass):
                     f"You requested Rayleigh-opacity exclusion for {molecule}, but the available Rayleigh molecules are {opacityclass.rayleigh_molecules}."
                 )
 
-if not os.path.exists(__refdata__): 
-    raise Exception("You have not downloaded the PICASO reference data. You can find it on github here: https://github.com/natashabatalha/picaso/tree/master/reference . If you think you have already downloaded it then you likely just need to set your environment variable. See instructions here: https://natashabatalha.github.io/picaso/installation.html#download-and-link-reference-documentation . You can use `os.environ['PYSYN_CDBS']=<yourpath>` directly in python if you run the line of code before you import PICASO.")
-else: 
+#importing works without the reference data, so that picaso.data can download it;
+#opannection and inputs raise a clear error if it is still missing when they are called
+if not _paths.refdata_ok(__refdata__):
+    warnings.warn(_paths.missing_refdata_message())
+else:
     ref_v = json.load(open(os.path.join(__refdata__,'config.json'))).get('version',2.3)
     
     if (__version__ != str(ref_v)) and (str(ref_v) not in __version__): 
@@ -103,8 +113,8 @@ else:
         warnings.warn(msg)
 
 
-if not os.path.exists(os.environ.get('PYSYN_CDBS')): 
-    warnings.warn("You have not downloaded the Stellar reference data. If you only plan on working on substellar objects that is okay but for exoplanets it will be required. Follow the installation instructions here: https://natashabatalha.github.io/picaso/installation.html#download-and-link-pysynphot-stellar-data. If you think you have already downloaded it then you likely just need to set your environment variable. You can use `os.environ['PYSYN_CDBS']=<yourpath>` directly in python if you run the line of code before you import PICASO.")
+if _paths.refdata_ok(__refdata__) and not os.path.exists(os.environ.get('PYSYN_CDBS', '')):
+    warnings.warn("The stellar grids (PYSYN_CDBS) were not found. Brown dwarf models do not need them; exoplanet models that use star(temp=..., metal=..., logg=...) do. To add them: picaso-data setup --bundle default-planet. If you already have them, set PYSYN_CDBS to the folder that contains grid/ before importing picaso.")
 
 #hello peter
 
@@ -161,6 +171,10 @@ def picaso(bundle,opacityclass, dimension = '1d',calculation='reflected',
     constant_back = inputs['approx']['rt_params']['common']['TTHG_params']['constant_back']
     constant_forward = inputs['approx']['rt_params']['common']['TTHG_params']['constant_forward']
     raman_approx =inputs['approx']['rt_params']['common']['raman']
+    #record the RT setup so references.run_functions can name the cited functions this run used
+    #(one dict write; nothing is recorded inside the RT loops)
+    inputs.setdefault('references', {})['|'.join(('spectrum', dimension, calculation, rt_method, str(raman_approx),
+        getattr(getattr(opacityclass, 'get_opacities', None), '__name__', '')))] = True
     #define delta eddington approximinations 
     delta_eddington = inputs['approx']['rt_params']['common']['delta_eddington']
 
@@ -190,6 +204,8 @@ def picaso(bundle,opacityclass, dimension = '1d',calculation='reflected',
     #save level fluxes in addition to the top of atmosphere fluxes?
     #default is false
     get_lvl_flux = inputs['approx'].get('get_lvl_flux',False)
+    #level fluxes as energies integrated over each wavenumber bin (climate convention)?
+    integrated_energy = inputs['approx'].get('integrated_energy',False)
 
 
     #pressure assumption
@@ -203,6 +219,17 @@ def picaso(bundle,opacityclass, dimension = '1d',calculation='reflected',
     phase_angle = inputs['phase_angle']
     #get geometry
     geom = inputs['disco']
+
+    #options that only the 1d calculation supports
+    if dimension == '3d':
+        if get_lvl_flux:
+            raise Exception('Level fluxes (approx(get_lvl_flux=True)) are only computed for 1d calculations.')
+        if geom.get('num_gangle') == 1:
+            raise Exception('phase_angle(num_gangle=1) is a single 1d column (for reflected-light energy budgets). '
+                'It cannot be used for 3d calculations.')
+        if do_holes:
+            warnings.warn('Patchy clouds (do_holes) are only computed for 1d calculations; '
+                'this 3d calculation uses the full cloud profile.')
 
     ng, nt = geom['num_gangle'], geom['num_tangle']
     gangle,gweight,tangle,tweight = geom['gangle'], geom['gweight'],geom['tangle'], geom['tweight']
@@ -299,6 +326,9 @@ def picaso(bundle,opacityclass, dimension = '1d',calculation='reflected',
         
         if  'reflected' in calculation:
             xint_at_top = 0 
+            #level fluxes are summed over the correlated-k gauss points, so start them once here
+            if get_lvl_flux: 
+                atm.lvl_output_reflected = dict(flux_minus=0, flux_plus=0, flux_minus_mdpt=0, flux_plus_mdpt=0)
             for ig in range(ngauss): # correlated - loop (which is different from gauss-tchevychev angle)
                 nlevel = atm.c.nlevel
 
@@ -311,13 +341,11 @@ def picaso(bundle,opacityclass, dimension = '1d',calculation='reflected',
                                     w_single_form, w_multi_form, psingle_form, 
                                     w_single_rayleigh, w_multi_rayleigh, psingle_rayleigh,
                                     frac_a, frac_b, frac_c, constant_back, constant_forward, 
-                                    stream, b_top=b_top, flx=calculate_fluxes, 
-                                    single_form=single_form) 
+                                    stream, b_top=b_top, single_form=single_form,
+                                    get_toa_intensity=1, get_lvl_flux=int(get_lvl_flux)) 
+                    flux_minus_all_v, flux_plus_all_v, flux_minus_midpt_all_v, flux_plus_midpt_all_v = flux_out
                 #only other rt scheme is toon right now 
                 else:
-                    if get_lvl_flux: 
-                        atm.lvl_output_reflected = dict(flux_minus=0, flux_plus=0, flux_minus_mdpt=0, flux_plus_mdpt=0)
-                    
                     xint,lvl_fluxes = get_reflected_1d(nlevel, wno,nwno,ng,nt,
                                     DTAU[:,:,ig], TAU[:,:,ig], W0[:,:,ig], COSB[:,:,ig],
                                     GCOS2[:,:,ig],ftau_cld[:,:,ig],ftau_ray[:,:,ig],
@@ -325,7 +353,7 @@ def picaso(bundle,opacityclass, dimension = '1d',calculation='reflected',
                                     atm.surf_reflect, ubar0,ubar1,cos_theta, F0PI,
                                     single_phase,multi_phase,
                                     frac_a,frac_b,frac_c,constant_back,constant_forward,
-                                    get_toa_intensity=1,get_lvl_flux=int(atm.get_lvl_flux),
+                                    get_toa_intensity=1,get_lvl_flux=int(get_lvl_flux),
                                     toon_coefficients=toon_coefficients,b_top=b_top)
                     
                     flux_minus_all_v, flux_plus_all_v, flux_minus_midpt_all_v, flux_plus_midpt_all_v = lvl_fluxes
@@ -338,7 +366,7 @@ def picaso(bundle,opacityclass, dimension = '1d',calculation='reflected',
                                 atm.surf_reflect, ubar0,ubar1,cos_theta, F0PI,
                                 single_phase,multi_phase,
                                 frac_a,frac_b,frac_c,constant_back,constant_forward, 
-                                get_toa_intensity=1, get_lvl_flux=int(atm.get_lvl_flux),
+                                get_toa_intensity=1, get_lvl_flux=int(get_lvl_flux),
                                 toon_coefficients=toon_coefficients,b_top=b_top)
                     
                         flux_minus_all_v_clear, flux_plus_all_v_clear, flux_minus_midpt_all_v_clear, flux_plus_midpt_all_v_clear = out_ref_fluxes_clear
@@ -362,60 +390,81 @@ def picaso(bundle,opacityclass, dimension = '1d',calculation='reflected',
 
         
         if 'thermal' in calculation:
+            if geom['num_gangle'] == 1:
+                raise Exception("phase_angle(num_gangle=1) is a single column at mu = 0.5, which is only for "
+                    "reflected light: the thermal source function is singular at mu = 0.5. Use phase_angle(0) "
+                    "for thermal emission (see the Level_Fluxes tutorial).")
             #use toon method (and tridiagonal matrix solver) to get net cumulative fluxes 
             flux_at_top = 0 
 
+            #the spectrum always uses the monochromatic blackbody. requested level fluxes come from the 
+            #same call, unless integrated_energy=True: then they need a second call with the blackbody 
+            #integrated over each wavenumber bin (the climate convention). the spectrum never changes
+            lvl_in_spectrum_call = get_lvl_flux and (not integrated_energy)
+            lvl_in_separate_call = get_lvl_flux and integrated_energy
             if get_lvl_flux: 
-                calc_type=1
                 atm.lvl_output_thermal = dict(flux_minus=0, flux_plus=0, flux_minus_mdpt=0, flux_plus_mdpt=0)
-            else: 
-                calc_type=0
+            #bin widths, only used by the integrated blackbody
+            delta_wno = getattr(opacityclass,'delta_wno', np.concatenate((np.diff(wno),[np.diff(wno)[-1]])))
 
             for ig in range(ngauss): # correlated-k - loop (which is different from gauss-tchevychev angle)
                 
                 #remember all OG values (e.g. no delta eddington correction) go into thermal as well as 
                 #the uncorrected raman single scattering 
                 if rt_method == 'toon':
-                    #flux  = get_thermal_1d(nlevel, wno,nwno,ng,nt,atm.level['temperature'],
-                    #                                    DTAU_OG[:,:,ig], W0_no_raman[:,:,ig], COSB_OG[:,:,ig], 
-                    #                                    atm.level['pressure'],ubar1,
-                    #                                    atm.surf_reflect, atm.hard_surface, tridiagonal)
                     flux,lvl_fluxes  = get_thermal_1d(nlevel, wno,nwno,ng,nt,atm.level['temperature'],
                                                         DTAU_OG[:,:,ig], W0_no_raman[:,:,ig], COSB_OG[:,:,ig], 
                                                         atm.level['pressure'],ubar1,
                                                         atm.surf_reflect, atm.hard_surface,
-                                                        #setting wno to zero since only used for climate, calctype only gets TOA flx 
-                                                        wno*0, calc_type=calc_type)
-                    
-                    flux_minus_all_i, flux_plus_all_i, flux_minus_midpt_all_i, flux_plus_midpt_all_i = lvl_fluxes
-                    
+                                                        delta_wno, integrated_energy=False, get_lvl_flux=lvl_in_spectrum_call)
                     if do_holes == True:
                         #clearsky case
-                        flux_clear,out_therm_fluxes_clear = get_thermal_1d(nlevel, wno,nwno,ng,nt,atm.level['temperature'],
+                        flux_clear,lvl_fluxes_clear = get_thermal_1d(nlevel, wno,nwno,ng,nt,atm.level['temperature'],
                                                     DTAU_OG_clear[:,:,ig], W0_no_raman_clear[:,:,ig], COSB_OG_clear[:,:,ig], 
                                                     atm.level['pressure'],ubar1,
                                                     atm.surf_reflect, atm.hard_surface,
-                                                    wno*0, calc_type=calc_type)
-                        
-                        flux_minus_all_i_clear, flux_plus_all_i_clear, flux_minus_midpt_all_i_clear, flux_plus_midpt_all_i_clear= out_therm_fluxes_clear
-                        
-                        #weighted average of cloudy and clearsky
-                        flux_plus_midpt_all_i = (1.0 - fhole)* flux_plus_midpt_all_i + fhole * flux_plus_midpt_all_i_clear
-                        flux_minus_midpt_all_i = (1.0 - fhole)* flux_minus_midpt_all_i + fhole * flux_minus_midpt_all_i_clear
-                        flux_plus_all_i = (1.0 - fhole)* flux_plus_all_i + fhole * flux_plus_all_i_clear
-                        flux_minus_all_i = (1.0 - fhole)* flux_minus_all_i + fhole * flux_minus_all_i_clear
+                                                    delta_wno, integrated_energy=False, get_lvl_flux=lvl_in_spectrum_call)
                         flux = (1.0 - fhole)*flux + fhole * flux_clear
+
+                    if lvl_in_separate_call:
+                        _,lvl_fluxes  = get_thermal_1d(nlevel, wno,nwno,ng,nt,atm.level['temperature'],
+                                                        DTAU_OG[:,:,ig], W0_no_raman[:,:,ig], COSB_OG[:,:,ig], 
+                                                        atm.level['pressure'],ubar1,
+                                                        atm.surf_reflect, atm.hard_surface,
+                                                        delta_wno, integrated_energy=True, get_lvl_flux=True)
+                        if do_holes == True:
+                            _,lvl_fluxes_clear = get_thermal_1d(nlevel, wno,nwno,ng,nt,atm.level['temperature'],
+                                                    DTAU_OG_clear[:,:,ig], W0_no_raman_clear[:,:,ig], COSB_OG_clear[:,:,ig], 
+                                                    atm.level['pressure'],ubar1,
+                                                    atm.surf_reflect, atm.hard_surface,
+                                                    delta_wno, integrated_energy=True, get_lvl_flux=True)
+
+                    if get_lvl_flux:
+                        flux_minus_all_i, flux_plus_all_i, flux_minus_midpt_all_i, flux_plus_midpt_all_i = lvl_fluxes
+                        if do_holes == True:
+                            flux_minus_all_i_clear, flux_plus_all_i_clear, flux_minus_midpt_all_i_clear, flux_plus_midpt_all_i_clear= lvl_fluxes_clear
+
+                            #weighted average of cloudy and clearsky
+                            flux_plus_midpt_all_i = (1.0 - fhole)* flux_plus_midpt_all_i + fhole * flux_plus_midpt_all_i_clear
+                            flux_minus_midpt_all_i = (1.0 - fhole)* flux_minus_midpt_all_i + fhole * flux_minus_midpt_all_i_clear
+                            flux_plus_all_i = (1.0 - fhole)* flux_plus_all_i + fhole * flux_plus_all_i_clear
+                            flux_minus_all_i = (1.0 - fhole)* flux_minus_all_i + fhole * flux_minus_all_i_clear
 
 
                 elif rt_method == 'SH':
-                    flux, flux_layers = get_thermal_SH(nlevel, wno, nwno, ng, nt, atm.level['temperature'],
-                                                DTAU[:,:,ig], TAU[:,:,ig], W0[:,:,ig], COSB[:,:,ig], 
-                                                DTAU_OG[:,:,ig], TAU_OG[:,:,ig], W0_OG[:,:,ig], 
-                                                W0_no_raman[:,:,ig], COSB_OG[:,:,ig], 
-                                                atm.level['pressure'], ubar1, 
-                                                atm.surf_reflect, stream, atm.hard_surface)
+                    sh_args = (nlevel, wno, nwno, ng, nt, atm.level['temperature'],
+                                DTAU[:,:,ig], TAU[:,:,ig], W0[:,:,ig], COSB[:,:,ig], 
+                                DTAU_OG[:,:,ig], TAU_OG[:,:,ig], W0_OG[:,:,ig], 
+                                W0_no_raman[:,:,ig], COSB_OG[:,:,ig], 
+                                atm.level['pressure'], ubar1, 
+                                atm.surf_reflect, stream, atm.hard_surface, delta_wno)
+                    flux, lvl_fluxes = get_thermal_SH(*sh_args, integrated_energy=False, get_lvl_flux=lvl_in_spectrum_call)
+                    if lvl_in_separate_call:
+                        _, lvl_fluxes = get_thermal_SH(*sh_args, integrated_energy=True, get_lvl_flux=True)
+                    if get_lvl_flux:
+                        flux_minus_all_i, flux_plus_all_i, flux_minus_midpt_all_i, flux_plus_midpt_all_i = lvl_fluxes
 
-                if ((rt_method == 'toon') & get_lvl_flux): 
+                if get_lvl_flux: 
                     #ck-table gauss points 
                     atm.lvl_output_thermal['flux_minus']+=flux_minus_all_i*gauss_wts[ig]
                     atm.lvl_output_thermal['flux_plus']+=flux_plus_all_i*gauss_wts[ig]
@@ -496,7 +545,7 @@ def picaso(bundle,opacityclass, dimension = '1d',calculation='reflected',
                 #diesct just a subsection to get the opacity 
                 atm_1d.disect(g,t)
 
-                get_opacities(atm_1d)
+                get_opacities(atm_1d,exclude_mol=exclude_mol)
 
                 dtau, tau, w0, cosb,ftau_cld, ftau_ray, gcos2, DTAU_OG, TAU_OG, W0_OG, COSB_OG, WO_no_raman, f_deltaM = compute_opacity(
                     atm_1d, opacityclass, ngauss=ngauss, stream=stream,delta_eddington=delta_eddington,
@@ -558,14 +607,34 @@ def picaso(bundle,opacityclass, dimension = '1d',calculation='reflected',
                                             PLEVEL_3d,ubar1, atm.surf_reflect, atm.hard_surface)
                 flux_at_top += flux*gauss_wts[ig]
             #if full output is requested add in flux at top for 3d plots
-            if full_output: 
+            if full_output:
                 atm.flux_at_top = flux_at_top
+
+        if 'transmission' in calculation:
+            if not geom.get('transit', False):
+                raise Exception('3D transmission requires the transit geometry. Please run transit_geometry() before atmosphere_3d()')
+            #only full transits are currently supported (no grazing, ingress or egress)
+            if not np.isnan(sa):
+                b_planet = sa*np.cos(geom['inclination'])
+                if b_planet + np.max(atm.level['z']) > radius_star:
+                    warnings.warn('The atmosphere does not fully overlap the star at mid-transit (grazing transit). get_transit_3d assumes a full transit so the transit depth will be overestimated.')
+            rprs2 = 0
+            for ig in range(ngauss): # correlated - loop (which is different from gauss-tchevychev angle)
+                rprs2 += get_transit_3d(atm.level['z'], DTAU_OG_3d[:,:,:,:,ig],
+                                        geom['theta_edges'], geom['phi_edges'], radius_star)*gauss_wts[ig]
 
     #set up initial returns
     returns = {}
     returns['wavenumber'] = wno
     #returns['flux'] = flux
-    if 'transmission' in calculation: 
+    if 'transmission' in calculation:
+        #unocculted stellar heterogeneity (transit light source effect), see inputs.tlse()
+        tlse = inputs['star'].get('tlse', None) if isinstance(inputs['star'], dict) else None
+        if tlse is not None:
+            epsilon = tlse['epsilon']
+            if len(epsilon) != len(wno):
+                epsilon = np.interp(wno, tlse['wno'], epsilon)
+            rprs2 = rprs2 * epsilon
         returns['transit_depth'] = rprs2
 
     #COMPRESS FULL TANGLE-GANGLE FLUX OUTPUT ONTO 1D FLUX GRID
@@ -576,22 +645,15 @@ def picaso(bundle,opacityclass, dimension = '1d',calculation='reflected',
         albedo = compress_disco(nwno, cos_theta, xint_at_top, gweight, tweight,F0PI)
         returns['albedo'] = albedo 
 
-        # This is attempt to get the compress_disco to return the integrated fluxes
-        # However, its mixing an albedo calc and an itegration calc I think
-
-        if ((rt_method == 'toon') & get_lvl_flux): 
-            #for i in atm.lvl_output_reflected.keys():
+        if get_lvl_flux: 
+            #each facet's reflected level fluxes are fluxes for that facet, lit at its own mu0. average 
+            #them per unit area over the visible hemisphere: a facet's area on the sphere is its disk 
+            #weight divided by mu1. for a single column (phase_angle(0, num_gangle=1), the geometry an 
+            #energy budget needs, see the Level_Fluxes tutorial) this is just that column. units follow 
+            #F0PI: energy per bin if integrated_energy=True (see star())
+            facet_area = (np.asarray(gweight)[:,None]*np.asarray(tweight)[None,:]) / ubar1
             for key, data in atm.lvl_output_reflected.items():
-                #atm.lvl_output_reflected[i] = compress_disco(nwno,cos_theta,atm.lvl_output_reflected[i], gweight, tweight,F0PI)   
-
-                # Get the number of layers to do the layer slicing
-                _, _, nlayer, nwno_data = data.shape
-
-                # Integrate each layer
-                atm.lvl_output_reflected[key] = np.array([compress_disco(nwno_data,
-                                                                         cos_theta,
-                                                                         data[:, :, layer_idx, :],
-                                                                         gweight, tweight, np.zeros(nwno) + 1.) for layer_idx in range(nlayer)])
+                atm.lvl_output_reflected[key] = np.sum(facet_area[:,:,None,None]*data, axis=(0,1)) / np.sum(facet_area)
 
 
         #see equation 18 Batalha+2019 PICASO 
@@ -615,17 +677,22 @@ def picaso(bundle,opacityclass, dimension = '1d',calculation='reflected',
         thermal = compress_thermal(nwno,flux_at_top, gweight, tweight)
         returns['thermal'] = thermal
         returns['thermal_unit'] = 'erg/s/(cm^2)/(cm)'#'erg/s/(cm^2)/(cm^(-1))'
-        returns['effective_temperature'] = (_trapz(x=1/wno[::-1], y=thermal[::-1])/5.67e-5)**0.25
+        returns['effective_temperature'] = (_trapz(x=1/wno[::-1], y=thermal[::-1])/SIGMA_SB)**0.25
 
         if full_output: 
             atm.thermal_flux_planet = thermal
 
-        if ((rt_method == 'toon') & get_lvl_flux): 
+        if get_lvl_flux: 
             for i in atm.lvl_output_thermal.keys():
                 delta_wno = getattr(opacityclass,'delta_wno', np.concatenate((np.diff(opacityclass.wno),[np.diff(opacityclass.wno)[-1]])))
                 disk_integrated_lvl_flux = compress_thermal(nwno,atm.lvl_output_thermal[i], gweight, tweight)  
-                energy_per_wave_bin = disk_integrated_lvl_flux*delta_wno 
-                atm.lvl_output_thermal[i] = energy_per_wave_bin
+                if integrated_energy:
+                    #the blackbody was integrated over each wavenumber bin (per cm-1), so multiplying 
+                    #by the bin width gives the energy in each bin (erg/cm2/s)
+                    atm.lvl_output_thermal[i] = disk_integrated_lvl_flux*delta_wno 
+                else:
+                    #monochromatic, in the same units as the thermal spectrum
+                    atm.lvl_output_thermal[i] = disk_integrated_lvl_flux
 
         #only need to return relative flux if not a browndwarf calculation
         if radius_star == 'nostar': 
@@ -750,7 +817,7 @@ def merge_xarrays(ds1, ds2):
 
     return ds_final
     
-def output_xarray(df, picaso_class, add_output={}, savefile=None): 
+def output_xarray(df, picaso_class, add_output={}, savefile=None, get_method_references=False, get_opa_references=False): 
     """
     This function converts all picaso output to xarray which is easy to save 
     It is recommended for reuse and reproducibility of models. the returned 
@@ -778,6 +845,13 @@ def output_xarray(df, picaso_class, add_output={}, savefile=None):
         return an empty dictionary that you can fill. 
     savefile : str 
         Optional, if string it will save a xarray file for you 
+    get_method_references : bool
+        Optional, default False. If True, saves the papers for the methods this model used
+        (e.g. Toon et al. 1989 for get_reflected_1d, Batalha et al. 2026 for virga) in
+        ds.attrs['method_references']. Show them with justdoit.display_references(ds)
+    get_opa_references : bool
+        Optional, default False. If True, saves the line-list papers for the molecules in
+        this model in ds.attrs['opacity_references']. Show them with justdoit.display_references(ds)
     
     Returns
     -------
@@ -915,16 +989,18 @@ def output_xarray(df, picaso_class, add_output={}, savefile=None):
     else: 
         rp = planet_params.get('rp',np.nan) 
         
-    #add required RP/MP or gravity
-    if (not np.isnan(gravity)): 
-        attrs['planet_params']['gravity'] = gravity
-        assert isinstance(attrs['planet_params']['gravity'],u.quantity.Quantity ), "User supplied gravity in planet_params must be an astropy unit: e.g. 1*u.Unit('m/s**2')"
-    elif (((not np.isnan(mp)) & (not np.isnan(rp))) & (((not isinstance(mp,str)) & (not isinstance(rp,str))))):
+    #add required RP/MP and/or gravity. MP and RP are kept whenever they are known: input_xarray
+    #prefers them, and the radius is needed for altitude-dependent gravity and fp/fs
+    has_mp_rp = (((not np.isnan(mp)) & (not np.isnan(rp))) & (((not isinstance(mp,str)) & (not isinstance(rp,str)))))
+    if has_mp_rp:
         attrs['planet_params']['mp'] = mp
         attrs['planet_params']['rp'] = rp
         assert isinstance(attrs['planet_params']['mp'],u.quantity.Quantity ), "User supplied mp in planet_params must be an astropy unit: e.g. 1*u.Unit('M_jup')"
         assert isinstance(attrs['planet_params']['rp'],u.quantity.Quantity ), "User supplied rp in planet_params must be an astropy unit: e.g. 1*u.Unit('R_jup')"
-    else: 
+    if (not np.isnan(gravity)):
+        attrs['planet_params']['gravity'] = gravity
+        assert isinstance(attrs['planet_params']['gravity'],u.quantity.Quantity ), "User supplied gravity in planet_params must be an astropy unit: e.g. 1*u.Unit('m/s**2')"
+    if (not has_mp_rp) and np.isnan(gravity):
         print('Mass and Radius, or gravity not provided in add_output, and wasn not found in picaso class')
     
     #add anything else the user had in planet params
@@ -949,11 +1025,25 @@ def output_xarray(df, picaso_class, add_output={}, savefile=None):
         #stellar params 
         stellar_params = add_output.get('stellar_params',{})
         attrs['stellar_params'] = {}
-        #must be supplied in picaso
-        attrs['stellar_params']['database'] = stellar_params.get('database', picaso_class.inputs['star'].get('database',None)) 
-        attrs['stellar_params']['steff'] = stellar_params.get('steff', picaso_class.inputs['star'].get('temp',None)) 
-        attrs['stellar_params']['feh'] = stellar_params.get('feh', picaso_class.inputs['star'].get('metal',None)) 
-        attrs['stellar_params']['logg'] = stellar_params.get('logg', picaso_class.inputs['star'].get('logg',None)) 
+        user_spectrum = picaso_class.inputs['star'].get('user_spectrum')
+        if user_spectrum is not None:
+            #star came from a user file: the spectrum itself goes in the xarray so it can be rerun anywhere
+            attrs['stellar_params']['filename'] = os.path.basename(str(picaso_class.inputs['star']['filename']))
+            data_vars['stellar_flux'] = (["stellar_wavelength"], user_spectrum['flux'],
+                                         {'units': str(picaso_class.inputs['star']['f_unit'])})
+            stellar_coords = dict(stellar_wavelength=(["stellar_wavelength"], user_spectrum['wave'],
+                                         {'units': str(picaso_class.inputs['star']['w_unit'])}))
+        else:
+            #must be supplied in picaso
+            attrs['stellar_params']['database'] = stellar_params.get('database', picaso_class.inputs['star'].get('database',None)) 
+            attrs['stellar_params']['steff'] = stellar_params.get('steff', picaso_class.inputs['star'].get('temp',None)) 
+            attrs['stellar_params']['feh'] = stellar_params.get('feh', picaso_class.inputs['star'].get('metal',None)) 
+            attrs['stellar_params']['logg'] = stellar_params.get('logg', picaso_class.inputs['star'].get('logg',None))
+            #unocculted stellar heterogeneity applied to the transit depth (inputs.tlse())
+            tlse = picaso_class.inputs['star'].get('tlse', None)
+            if tlse is not None:
+                for ikey in ['fhet', 'thet', 'tphot']:
+                    attrs['stellar_params'][ikey] = tlse[ikey]
         #optional could be nan
         rs = picaso_class.inputs['star'].get('radius',np.nan)
         if np.isfinite(rs):
@@ -969,7 +1059,7 @@ def output_xarray(df, picaso_class, add_output={}, savefile=None):
         for ikey in attrs['stellar_params'].keys():
             assert not isinstance(attrs['stellar_params'][ikey],type(None)), f"We couldnt find these stellar parameters in add_output or the picaso class {attrs['stellar_params']}" 
         for ikey in stellar_params.keys(): 
-            if ikey not in ['database','steff','feh','logg','rs']:
+            if ikey not in ['database','steff','feh','logg','rs','filename']:
                 if stellar_params[ikey]!='optional':attrs['stellar_params'][ikey] = stellar_params[ikey]
                 
         #orbit params
@@ -1007,11 +1097,20 @@ def output_xarray(df, picaso_class, add_output={}, savefile=None):
             pressure=(["pressure"], np.array(df_atmo['pressure'].values),{'units': 'bar'}),#required*
             wavelength=(["wavelength"], np.array(1e4/wavenumber),{'units': 'micron'})
         )
-    if 'clouds' in 'opd' in data_vars.keys(): 
-        coords['wavenumber_layer'] = (["wavenumber_layer"], picaso_class.inputs['clouds']   ,{'units': 'cm**(-1)'})
+    if 'stellar_flux' in data_vars: coords.update(stellar_coords)
+    if 'opd' in data_vars.keys():
+        coords['wavenumber_layer'] = (["wavenumber_layer"], picaso_class.inputs['clouds']['wavenumber'],{'units': 'cm**(-1)'})
         coords['pressure_layer'] = (["pressure_layer"], full_output['layer']['pressure'] ,{'units': full_output['layer']['pressure_unit']})
     if 'dtdp' in data_vars.keys():
         coords['pressure_layer'] = (["pressure_layer"], full_output['layer']['pressure'] ,{'units': full_output['layer']['pressure_unit']})
+
+    #references: saved as JSON rows so the file is self-contained (see display_references)
+    if get_method_references or get_opa_references:
+        refs = _load_references()
+        if get_method_references:
+            attrs['method_references'] = json.dumps(method_references(picaso_class.inputs.get('references', {}), refs=refs))
+        if get_opa_references:
+            attrs['opacity_references'] = json.dumps(opacity_references(list(full_output['layer']['mixingratios'].keys()), refs=refs))
 
     # put data into a dataset where each
     ds = xr.Dataset(
@@ -1023,6 +1122,53 @@ def output_xarray(df, picaso_class, add_output={}, savefile=None):
     if isinstance(savefile, str): ds.to_netcdf(savefile)
 
     return ds
+
+def display_references(model, show='all'):
+    """
+    Show the papers to cite for a model: which function (or opacity source) needs which paper.
+
+    In a notebook this displays as a table grouped by feature (e.g. "Reflected light",
+    "Clouds (Virga)"), with each DOI as a link. It can also write a .bib file.
+
+    Parameters
+    ----------
+    model : xarray.Dataset or justdoit.inputs
+        - an xarray from output_xarray(df, case, get_method_references=True, get_opa_references=True)
+          (also one read back from a saved file with xr.load_dataset)
+        - or the inputs class you ran (case), for the methods it has used so far
+    show : str
+        'all' (default), 'methods' (the PICASO papers cited for every model, plus the
+        methods) or 'opacities'
+
+    Returns
+    -------
+    references.ReferenceTable
+        displays as a table; also has .table (pandas.DataFrame), .dois and .to_bib(filename)
+
+    Examples
+    --------
+    >>> ds = jdi.output_xarray(df, case, get_method_references=True, get_opa_references=True)
+    >>> refs = jdi.display_references(ds)
+    >>> refs                         #table in a notebook
+    >>> refs.to_bib('picaso_refs.bib')
+    """
+    if show not in ('all', 'methods', 'opacities'):
+        raise ValueError(f"show must be 'all', 'methods' or 'opacities', not {show!r}")
+    if isinstance(model, xr.Dataset):
+        rows = []
+        for attr in ('method_references', 'opacity_references'):
+            if attr in model.attrs:
+                rows += json.loads(model.attrs[attr])
+        if len(rows) == 0:
+            raise ValueError('No references are saved in this xarray. Make it with '
+                'output_xarray(df, case, get_method_references=True, get_opa_references=True)')
+    elif isinstance(model, inputs):
+        rows = method_references(model.inputs.get('references', {}))
+    else:
+        raise TypeError('model must be an xarray.Dataset from output_xarray or a justdoit.inputs class')
+    if show != 'all':
+        rows = [r for r in rows if r['section'] in {'methods': ('PICASO', 'Methods'), 'opacities': ('Opacities',)}[show]]
+    return ReferenceTable(rows)
 
 def input_xarray(xr_usr, opacity,calculation='planet',approx_kwargs={}):
     """
@@ -1092,15 +1238,31 @@ def input_xarray(xr_usr, opacity,calculation='planet',approx_kwargs={}):
         else: 
             semi_major=semi_major_dict['value']
             semi_major_unit=u.Unit(semi_major_dict['unit'])
-        case.star(opacity, steff,feh,logg, radius=rs['value'], 
-                  radius_unit=u.Unit(rs['unit']), database=database, 
-                  semi_major=semi_major,semi_major_unit=semi_major_unit)
+        star_kwargs = dict(radius=None if rs is None else rs['value'],
+                           radius_unit=None if rs is None else u.Unit(rs['unit']),
+                           semi_major=semi_major, semi_major_unit=semi_major_unit)
+        if 'stellar_flux' in xr_usr.data_vars:
+            #star came from a user file, which output_xarray stored in the xarray
+            with tempfile.TemporaryDirectory() as tmp:
+                star_file = os.path.join(tmp, 'star.txt')
+                np.savetxt(star_file, np.column_stack([xr_usr['stellar_wavelength'].values,
+                                                       xr_usr['stellar_flux'].values]))
+                case.star(opacity, filename=star_file,
+                          w_unit=xr_usr['stellar_wavelength'].attrs['units'],
+                          f_unit=xr_usr['stellar_flux'].attrs['units'], **star_kwargs)
+            case.inputs['star']['filename'] = _finditem(stellar_params,'filename')
+        else:
+            case.star(opacity, steff,feh,logg, database=database, **star_kwargs)
+            #unocculted stellar heterogeneity (inputs.tlse()), if the model used it
+            fhet = _finditem(stellar_params,'fhet')
+            if fhet is not None:
+                case.tlse(opacity, fhet=fhet, thet=_finditem(stellar_params,'thet'),
+                          tphot=_finditem(stellar_params,'tphot'))
 
     mp = _finditem(planet_params,'mp')
     rp = _finditem(planet_params,'rp')
     gravity = _finditem(planet_params,'gravity')
     logg = _finditem(planet_params,'logg')
-    gravity = _finditem(planet_params,'gravity')
 
     if ((not isinstance(mp, type(None))) & (not isinstance(rp, type(None)))):
         case.gravity(mass = mp['value'], mass_unit=u.Unit(mp['unit']),
@@ -1109,8 +1271,6 @@ def input_xarray(xr_usr, opacity,calculation='planet',approx_kwargs={}):
         case.gravity(gravity = gravity['value'], gravity_unit=u.Unit(gravity['unit']))    
     elif (not isinstance(logg, type(None))): 
         case.gravity(gravity = 10**logg['value'], gravity_unit=u.Unit(logg['unit']))
-    elif (not isinstance(gravity, type(None))): 
-        case.gravity(gravity = gravity['value'], gravity_unit=u.Unit(gravity['unit']))
 
     else: 
         print('Mass and Radius or gravity not provided in xarray, user needs to run gravity function')
@@ -1343,6 +1503,7 @@ def find_press(at_tau, a, b, c):
         at_press.append(np.interp([at_tau],a[:,iw],c)[0])
     return at_press
 
+@cite('10.1088/0004-637X/724/1/189', feature='Bond albedo')
 def _phase_integral(phases, albedo_by_phase, geometric_albedo=None, weights=None):
     """
     Spherical albedo and phase integral from albedo spectra at several phase angles.
@@ -1416,6 +1577,7 @@ def _phase_integral(phases, albedo_by_phase, geometric_albedo=None, weights=None
                                                      / geometric_albedo[has_geometric_albedo])
     return spherical_albedo, phase_integral_spectrum
 
+@cite('10.3847/1538-4357/ab1b51', '10.1088/0004-637X/724/1/189', feature='Bond albedo')
 def _flux_weighted_albedo(wno, albedo, stellar_flux):
     """
     Stellar-flux-weighted average of an albedo spectrum (eq. 18 of Batalha et al. 2019;
@@ -1454,6 +1616,41 @@ def _flux_weighted_albedo(wno, albedo, stellar_flux):
                                   nan=0.0, posinf=0.0, neginf=0.0)
     return (_trapz(x=wavelength_cm, y=flux_weighted)
             / _trapz(x=wavelength_cm, y=stellar_flux))
+
+def _source_spectrum_to_wno(spec):
+    """(wavenumber [cm-1], flux [erg/cm3/s]) of a synphot SourceSpectrum, increasing in wavenumber."""
+    wno = 1e4/(spec.waveset).to(u.um).value[::-1]
+    flux = spec(spec.waveset, flux_unit=u.Unit('erg*cm^(-3)*s^(-1)')).value[::-1]
+    return wno, flux
+
+@functools.lru_cache(maxsize=16)
+def _grid_stellar_spectrum(database, temp, metal, logg):
+    """
+    (wavenumber [cm-1], flux [erg/cm3/s]) of a stellar grid model (stsynphot), increasing in wavenumber.
+    Used by inputs.star() and inputs.tlse().
+
+    Results are cached (functools.lru_cache): calling again with the same (database, temp, metal, logg)
+    returns the stored arrays instead of re-reading and interpolating the grid files. Up to 16 spectra
+    are kept, the least recently used is dropped first. This matters in retrievals, where star() and
+    tlse() run for every likelihood call but most stellar parameters are fixed. The returned arrays are
+    shared by every caller, so they are read-only: copy them before changing them in place.
+    """
+    if database is None: database = 'phoenix'
+    if not os.path.isdir(os.path.join(os.environ.get('PYSYN_CDBS', ''), 'grid', database)):
+        raise FileNotFoundError(_paths.missing_stellar_message(database))
+    wno, flux = _source_spectrum_to_wno(sts.grid_to_spec(database, temp, metal, logg))
+    wno.flags.writeable = False
+    flux.flags.writeable = False
+    return wno, flux
+
+def _bin_stellar_spectrum(wno_star, flux_star, wno):
+    """Stellar spectrum binned (mean) onto `wno`, interpolated where the spectrum is too coarse to bin."""
+    flux_interp = np.interp(wno, wno_star, flux_star)
+    _x, flux_bin = mean_regrid(wno_star, flux_star, newx=wno)
+    #where the star wasn't high enough resolution replace no bins with interpolated values
+    nobins = np.isnan(flux_bin)
+    flux_bin[nobins] = flux_interp[nobins]
+    return flux_bin
 
 def opannection(
     wave_range=None, 
@@ -1506,6 +1703,7 @@ def opannection(
         Error message to warn users about resampling. Can be turned off by supplying 
         verbose=False
     """
+    _paths.require_refdata()
     inputs = json.load(open(os.path.join(__refdata__,'config.json')))
 
     if ((method == 'resampled') & isinstance(ck_db,type(None))):
@@ -1626,8 +1824,11 @@ class inputs():
     """
     def __init__(self, calculation='planet', climate=False):
 
+        _paths.require_refdata()
         self.inputs = json.load(open(os.path.join(__refdata__,'config.json')))
-        
+        #cited functions used to build and run this model, see references.run_functions
+        self.inputs['references'] = {}
+
         if 'brown' in calculation:
             self.setup_nostar()
         
@@ -1658,6 +1859,10 @@ class inputs():
             is defined as angles over the full sphere. So 10 as the default compute the RT 
             with 5 points on the west hemisphere and 5 points on the west. 
             Higher numbers will slow down code. 
+            num_gangle=1 (with num_tangle=1 and phase=0) is a special case: a single plane-parallel 
+            column lit and viewed at mu = 0.5, the dayside average. The climate code uses it for 
+            starlight, so use it for reflected-light level fluxes in an energy budget (see the 
+            Level_Fluxes tutorial). It is not a disk integration and cannot be used for thermal emission. 
         num_tangle : int 
             Number of Tchebyshev angles to integrate over facets (Default is 1, which automatically 
             assumes symmetry). 
@@ -1691,8 +1896,18 @@ class inputs():
                 However, it looks like you would like to compute non-zero phase functions. 
                 In this case, we can no longer utilize symmetry in our disk integration. Therefore, 
                 please resubmit phase_angle with num_tange>10 and num_gangle>10.""")
-            if num_gangle==1:  raise Exception("""num_gangle cannot be 1. 
-                Please resubmit your run with num_tangle=1, and increase number of Gauss points""")
+            if num_gangle==1:
+                if num_tangle!=1: raise Exception("num_gangle=1 is a single plane-parallel column and needs num_tangle=1")
+                #a single plane-parallel column, lit and viewed at mu = 0.5 (the dayside average). this is 
+                #the geometry the climate code uses for starlight, so it is the one to use for reflected 
+                #level fluxes in an energy budget. it is not a disk integration, and it cannot be used for 
+                #thermal emission (the Toon source function terms are singular at mu = 0.5)
+                self.inputs['phase_angle'] = phase
+                self.inputs['disco'] = dict(num_gangle=1, num_tangle=1,
+                    gangle=np.array([0.5]), gweight=np.array([0.5]), tangle=np.array([0.]), tweight=np.array([1.]),
+                    latitude=np.array([0.]), longitude=np.array([0.]), cos_theta=1.0,
+                    ubar0=np.array([[0.5]]), ubar1=np.array([[0.5]]))
+                return
 
             num_gangle = int(num_gangle/2) #utilizing symmetry
 
@@ -1784,9 +1999,81 @@ class inputs():
                 #add this to disco
                 self.inputs['disco'] = unique_geom
                 self.inputs['disco']['full_geometry'] = full_geom
-            else: 
+            else:
                 full_geom['symmetry'] = 'false'
                 self.inputs['disco'] = full_geom
+
+    def transit_geometry(self, num_zenith=10, num_sector=8, inclination=np.pi/2,
+        zenith_edges=None, sector_edges=None):
+        """
+        Defines the geometry for a 3D transmission calculation (evaluated at mid-transit).
+        Use this instead of `phase_angle` before running `atmosphere_3d`, `clouds_3d` and
+        `spectrum(opa, calculation='transmission', dimension='3d')`.
+
+        The atmosphere is divided into columns defined by a zenith slice (angle from the
+        terminator plane, from -pi/2 on the dayside to pi/2 on the nightside) and an
+        azimuthal sector (angle in the terminator plane, measured from the north pole).
+        See MacDonald & Lewis (2022) Figure 2.
+
+        Parameters
+        ----------
+        num_zenith : int
+            Number of zenith slices from the dayside to the nightside. Must be even so
+            that the terminator plane is a slice boundary. Default=10, uniformly spaced
+        num_sector : int
+            Number of azimuthal sectors around the terminator. Default=8, uniformly spaced
+        inclination : float
+            Orbital inclination in radians (Default = pi/2, edge on). This tilts the
+            terminator with respect to the planet's equator by pi/2-inclination.
+        zenith_edges : array
+            (Optional) Supply your own zenith slice boundaries (radians), increasing from
+            -pi/2 to pi/2 and including 0. Useful for resolving a narrow day-night transition.
+            Overrides num_zenith.
+        sector_edges : array
+            (Optional) Supply your own azimuthal sector boundaries (radians), increasing
+            and spanning 2pi. Overrides num_sector.
+        """
+        if isinstance(zenith_edges, type(None)):
+            if np.mod(num_zenith, 2) != 0:
+                raise Exception('num_zenith must be even so that the terminator plane is a slice boundary')
+            zenith_edges = np.linspace(-np.pi/2, np.pi/2, num_zenith+1)
+        zenith_edges = np.array(zenith_edges, dtype=float)
+        if ((not np.isclose(zenith_edges[0], -np.pi/2)) or (not np.isclose(zenith_edges[-1], np.pi/2))
+            or (np.min(np.abs(zenith_edges)) > 1e-10) or np.any(np.diff(zenith_edges) <= 0)):
+            raise Exception('zenith_edges must increase from -pi/2 to pi/2 and include 0')
+
+        if isinstance(sector_edges, type(None)):
+            sector_edges = np.linspace(-np.pi, np.pi, num_sector+1)
+        sector_edges = np.array(sector_edges, dtype=float)
+        if ((not np.isclose(sector_edges[-1]-sector_edges[0], 2*np.pi)) or np.any(np.diff(sector_edges) <= 0)):
+            raise Exception('sector_edges must increase and span 2pi')
+
+        theta = 0.5*(zenith_edges[1:] + zenith_edges[:-1])
+        phi = 0.5*(sector_edges[1:] + sector_edges[:-1])
+        ng, nt = len(theta), len(phi)
+
+        lat2d, lon2d = compute_transit_disco(theta, phi, inclination)
+
+        #zenith slices take the place of gauss angles, and azimuthal sectors
+        #take the place of tchebychev angles so the 3d machinery is unchanged
+        geom = {}
+        geom['transit'] = True
+        geom['calculation'] = 'transmission'
+        geom['symmetry'] = 'false'
+        geom['num_gangle'], geom['num_tangle'] = ng, nt
+        geom['gangle'], geom['gweight'] = theta, np.diff(zenith_edges)
+        geom['tangle'], geom['tweight'] = phi, np.diff(sector_edges)
+        #these are the column labels used to read the regridded 3d input (see regrid_transit)
+        geom['longitude'], geom['latitude'] = theta, phi
+        #these are the true planet latitude/longitude of each column
+        geom['transit_latitude'], geom['transit_longitude'] = lat2d, lon2d
+        geom['theta_edges'], geom['phi_edges'] = zenith_edges, sector_edges
+        geom['inclination'] = inclination
+        geom['cos_theta'] = 1.0
+        geom['ubar0'], geom['ubar1'] = np.ones((ng, nt)), np.ones((ng, nt))
+
+        self.inputs['phase_angle'] = 0
+        self.inputs['disco'] = geom
 
     def phase_curve_geometry(self, calculation, phase_grid, num_gangle=10, num_tangle=10): 
         """
@@ -1891,6 +2178,9 @@ class inputs():
         Turns off planet specific things, so program can run as usual
         """
         self.inputs['calculation'] ='climate'
+        #climate needs the level fluxes, as energies integrated over each wavenumber bin
+        self.inputs['approx']['get_lvl_flux'] = True
+        self.inputs['approx']['integrated_energy'] = True
 
         self.inputs['approx']['rt_params']['common']['raman'] = 2 #turning off raman scattering
         #auto turn on zero phase for now there is no use giving users a choice in disk gauss angle 
@@ -1939,7 +2229,7 @@ class inputs():
 
     def star(self,opannection,temp=None, metal=None, logg=None ,radius = None, radius_unit=None,
         semi_major=None, semi_major_unit = None, #deq = False, 
-        database='ck04models',filename=None, w_unit=None, f_unit=None):
+        database='phoenix',filename=None, w_unit=None, f_unit=None):
         """
         Get the stellar spectrum using stsynphot and interpolate onto a much finer grid than the 
         planet grid. 
@@ -1966,8 +2256,9 @@ class inputs():
         semi_major_unit : astropy.unit 
             (Optional) Any astropy unit (e.g. `radius_unit=astropy.unit.Unit("au")`)
         database : str 
-            (Optional)The database to pull stellar spectrum from. See documentation for pysynphot. 
-            Most popular are 'ck04models', phoenix' and 
+            (Optional) The stsynphot grid to pull the stellar spectrum from, which must be in
+            $PYSYN_CDBS/grid. Default is 'phoenix' (downloaded by picaso-data setup --bundle default-planet).
+            Another common choice is 'ck04models' (Castelli & Kurucz 2004). None also means 'phoenix'.
         filename : str 
             (Optional) Upload your own stellar spectrum. File format = two column white space (wave, flux). 
             Must specify w_unit and f_unit 
@@ -1998,17 +2289,19 @@ class inputs():
             star = np.genfromtxt(filename, dtype=(float, float), names='w, f')
             flux = star['f']
             wave = star['w']
+            user_spectrum = dict(wave=wave, flux=flux)
             ST_SS = SourceSpectrum(Empirical1D, points=wave*u.Unit(w_unit), lookup_table=flux*u.Unit(f_unit))
+            wno_star, flux_star = _source_spectrum_to_wno(ST_SS)
         elif ((not isinstance(temp, type(None))) & (not isinstance(metal, type(None))) & (not isinstance(logg, type(None)))):
-            ST_SS = sts.grid_to_spec(database, temp, metal, logg) 
+            if database is None: database = 'phoenix'
+            user_spectrum = None
+            #cached and read-only, see _grid_stellar_spectrum
+            wno_star, flux_star = _grid_stellar_spectrum(database, float(temp), float(metal), float(logg))
         else: 
             raise Exception("Must enter 1) filename,w_unit & f_unit OR 2)temp, metal & logg ")
-
-        wno_star = 1e4/(ST_SS.waveset).to(u.um).value[::-1]
-        flux_star = ST_SS(ST_SS.waveset,flux_unit=u.Unit('erg*cm^(-3)*s^(-1)')).value[::-1]
         
-        # Get a bool for whether we want level fluxes
-        get_lvl_flux = self.inputs['approx'].get('get_lvl_flux', False)
+        # energies integrated over each wavenumber bin? (always True for climate, see approx)
+        integrated_energy = self.inputs['approx'].get('integrated_energy', False)
 
         wno_planet = opannection.wno
 
@@ -2024,9 +2317,12 @@ class inputs():
             opannection.compute_stellar_shits(fine_wno_star, fine_flux_star)
             bin_flux_star = opannection.unshifted_stellar_spec
             unit_flux =  'ergs cm^{-2} s^{-1} cm^{-1}'
-        elif ('climate' in self.inputs['calculation'] or (get_lvl_flux)):
+
+        #integrated energies need the stellar flux integrated over each bin (energy per bin), 
+        #whatever the raman setting is. the raman shifts above are ratios, so they are unaffected
+        if integrated_energy:
             if not ((not np.isnan(semi_major)) & (not np.isnan(r))): 
-                raise Exception ('semi_major and r parameters are not provided but are needed to compute relative fluxes for climate calculation or when get_lvl_flux are being requested')
+                raise Exception ('semi_major and r parameters are not provided but are needed to compute relative fluxes for climate calculations or when integrated_energy is requested')
 
             # Ensure valid values for interpolation
             mask_valid = flux_star > 1e-30  
@@ -2061,13 +2357,8 @@ class inputs():
             opannection.unshifted_stellar_spec = fine_flux_star  
             bin_flux_star = fine_flux_star          
             unit_flux =  'ergs cm^{-2} s^{-1}'
-        else :
-            flux_star_interp = np.interp(wno_planet, wno_star, flux_star)
-            _x,bin_flux_star = mean_regrid(wno_star, flux_star,newx=wno_planet)
-            #where the star wasn't high enough resolution  
-            idx_nobins = np.where(np.isnan(bin_flux_star))[0]
-            #replace no bins with interpolated values 
-            bin_flux_star[idx_nobins] = flux_star_interp[idx_nobins]
+        elif self.inputs['approx']['rt_params']['common']['raman'] != 0:
+            bin_flux_star = _bin_stellar_spectrum(wno_star, flux_star, wno_planet)
             opannection.unshifted_stellar_spec =bin_flux_star
             unit_flux =  'ergs cm^{-2} s^{-1} cm^{-1}'
         
@@ -2094,9 +2385,72 @@ class inputs():
         self.inputs['star']['filename'] = filename
         self.inputs['star']['w_unit'] = w_unit
         self.inputs['star']['f_unit'] = f_unit 
+        self.inputs['star']['user_spectrum'] = user_spectrum
+        #a new star invalidates any stellar heterogeneity set up for the previous one (see tlse())
+        self.inputs['star']['tlse'] = None
+
+    @cite('10.3847/1538-4357/aaa08c', feature='Stellar heterogeneity (TLSE)')
+    def tlse(self, opannection, fhet=0.0, thet=None, tphot=None):
+        """
+        Accounts for unocculted stellar heterogeneities (spots or faculae) through the
+        transit light source effect (TLSE) of Rackham et al. 2018 (ApJ 853, 122).
+        Must be called after `star()`, and only works with stellar grid models
+        (`star(temp=, metal=, logg=)`), not a user supplied stellar spectrum.
+
+        A single heterogeneity component at temperature `thet` covers a fraction
+        `fhet` of the visible stellar disk, and the rest of the disk (including the
+        transit chord) is photosphere at temperature `tphot`. The observed transit
+        depth is then the true transit depth times (Rackham et al. 2018 Eqn. 2)
+
+            epsilon = 1 / (1 - fhet * (1 - S_het / S_phot))
+
+        where S_het and S_phot are the stellar grid spectra at `thet` and `tphot` (with
+        the metallicity, logg and database given to `star()`). This is the
+        (fhet, Thet, Tphot) parameterization used in e.g. Moran et al. 2023 (doi:10.3847/2041-8213/accb9c).
+        `thet` < `tphot` describes spots and `thet` > `tphot` faculae.
+
+        This only changes transit depth calculations: reflected light and thermal
+        emission are unaffected. fhet=0 (or thet=tphot) gives epsilon=1, i.e. no heterogeneity.
+
+        Parameters
+        ----------
+        opannection : class picaso.RetrieveOpacities
+            Opacity class, needed for the wavenumber grid
+        fhet : float
+            Fraction (0-1) of the visible stellar disk covered by the heterogeneity. Default 0 (no heterogeneity).
+        thet : float
+            (Optional) Temperature (K) of the heterogeneity. Default = tphot
+        tphot : float
+            (Optional) Temperature (K) of the stellar photosphere. Default = the `temp` given to `star()`
+        """
+        star = self.inputs['star']
+        if star.get('flux', None) is None or isinstance(star.get('flux'), str):
+            raise Exception('Run star() with a stellar grid model (temp, metal, logg) before tlse()')
+        if star.get('filename', None) is not None:
+            raise Exception('tlse() needs stellar grid models (star(temp=, metal=, logg=)), '
+                            'it cannot be used with a user supplied stellar spectrum (star(filename=))')
+        if not (0 <= fhet < 1):
+            raise ValueError(f'fhet must be between 0 and 1 (exclusive of 1), got {fhet}')
+
+        tphot = star['temp'] if tphot is None else tphot
+        thet = tphot if thet is None else thet
+        wno = opannection.wno
+
+        if (fhet == 0) or (thet == tphot):
+            epsilon = np.ones(len(wno))
+        else:
+            database, metal, logg = star['database'], star['metal'], star['logg']
+            s_phot = _bin_stellar_spectrum(*_grid_stellar_spectrum(database, float(tphot), float(metal), float(logg)), wno)
+            s_het = _bin_stellar_spectrum(*_grid_stellar_spectrum(database, float(thet), float(metal), float(logg)), wno)
+            epsilon = 1.0 / (1.0 - fhet * (1.0 - s_het / s_phot))
+
+        self.inputs['star']['tlse'] = {'fhet': fhet, 'thet': thet, 'tphot': tphot,
+                                       'wno': wno, 'epsilon': epsilon}
+        #recorded whenever tlse() runs (even fhet=0), consistent with driver.references()
+        self.inputs.setdefault('references', {})['picaso.justdoit.inputs.tlse'] = True
 
 
-    def atmosphere(self, df=None, filename=None, exclude_mol=None, 
+    def atmosphere(self, df=None, filename=None, exclude_mol=None,
         mh=None, cto_absolute=None, cto_relative=None, chem_method=None,
         #for now the next line is only climate params 
         quench=False,no_ph3=False,cold_trap=False,vol_rainout=False,
@@ -2546,6 +2900,7 @@ class inputs():
         kz = kzz_dict.get('constant_kzz', kzz_dict.get('sc_kzz', kzz_dict.get('kz',None)))
         return np.array(kz)
     
+    @cite('10.1088/0004-637X/797/1/41', '10.3847/2515-5172/add407', feature='Disequilibrium chemistry (quenching)')
     def adjust_quench_chemistry(self, quench_levels,chemistry_table=None):
         """
         Adjusts the abundances of quenched species in the chemistry profile based on the provided quench levels.
@@ -2556,6 +2911,7 @@ class inputs():
         quench_levels : dict
             Dictionary with the quench levels for each molecule.
         """
+        self.inputs.setdefault('references', {})['picaso.justdoit.inputs.adjust_quench_chemistry'] = True
         extend_deeper = False
         kinetic_CO2=True #since our old way was an "error" it seems like we should include htis as an option to be false
         
@@ -2652,339 +3008,71 @@ class inputs():
         else:
             self.inputs['atmosphere']['profile'] = df_atmo_og
 
-    def premix_atmosphere_diseq_deprecate(self, opa, quench_levels, teff, t_mix=None, df=None, filename=None, vol_rainout = False, 
-                                quench_ph3 = True, kinetic_CO2 = True, no_ph3 = False, cold_trap=False, cld_species = None, **pd_kwargs):
-        """
-        Builds a dataframe and makes sure that minimum necessary parameters have been suplied.
-        Sets number of layers in model.  
-        Parameters
-        ----------
-        opa : class 
-            Opacity class from opannection : RetrieveCks() 
-        teff : float
-            Effective temperature of the object
-        df : pandas.DataFrame or dict
-            (Optional) Dataframe with volume mixing ratios and pressure, temperature profile. 
-            Must contain pressure (bars) at least one molecule
-        filename : str 
-            (Optional) Filename with pressure, temperature and volume mixing ratios.
-            Must contain pressure at least one molecule
-        exclude_mol : list of str 
-            (Optional) List of molecules to ignore from file
-        vol_rainout : bool
-            (Optional) If True, will rainout volatiles like H2O, CH4 and NH3 as in equilibrium model when applicable
-        cold_trap : bool
-            Option to cold trap condensible species, default = False
-        cld_species : list of str
-            (Optional) List of condensing species
-        pd_kwargs : kwargs 
-            Key word arguments for pd.read_csv to read in supplied atmosphere file 
-        """
-        if not isinstance(df, type(None)):
-            if ((not isinstance(df, dict )) & (not isinstance(df, pd.core.frame.DataFrame ))): 
-                raise Exception("df must be pandas DataFrame or dictionary")
-            else:
-                self.nlevel=df.shape[0] 
-        elif not isinstance(filename, type(None)):
-            df = pd.read_csv(filename, **pd_kwargs)
-            self.nlevel=df.shape[0] 
-
-        if 'pressure' not in df.keys(): 
-            raise Exception("Check column names. `pressure` must be included.")
-
-        if ('temperature' not in df.keys()):
-            raise Exception("`temperature` not specified as a column/key name")
-
-        # for super cold cases, most quench points are deep in the atmosphere, we don't want to run all models too deep. Use this
-        #   extapolation to temporarily capture the proper chemical abundances calculated but return to original df pressure grid later
-        if teff <= 250 and df['pressure'].values[-1] < 1e6:
-            #calculate dtdp to use to extrapolate thermal structure deeper
-            dtdp=np.zeros(shape=(self.nlevel-1))
-            temp = df['temperature'].values
-            pressure = df['pressure'].values
-            for j in range(self.nlevel -1):
-                dtdp[j] = (np.log( temp[j]) - np.log( temp[j+1]))/(np.log(pressure[j]) - np.log(pressure[j+1]))
-
-            # extend pressure down to 1e6 bars
-            extended_pressure = np.logspace(np.log10(pressure[-1]+100),6,10)
-            pressure = np.append(pressure, extended_pressure)
-            for i in np.arange(self.nlevel, self.nlevel+10):
-                new_temp = np.exp(np.log(temp[i-1]) - dtdp[-1] * (np.log(pressure[i-1]) - np.log(pressure[i])))
-                temp = np.append(temp, new_temp)
-
-            self.inputs['atmosphere']['profile'] = pd.DataFrame({'pressure': pressure, 'temperature': temp})
-        else:
-            self.inputs['atmosphere']['profile'] = df.sort_values('pressure').reset_index(drop=True)
-
-        #Turn off raman for 196 premix calculations 
-        self.inputs['approx']['rt_params']['common']['raman'] = 2
-
-        self.chem_interp(opa.full_abunds)
-        
-        # first quench PH3 from eq abundances of H2O and H2
-
-        # quenching PH3 now, this will only have effect if everything is mixed on the fly
-        # formalism from # https://iopscience.iop.org/article/10.1086/428493/pdf
-        if quench_ph3 == True:
-            OH = OH_conc(self.inputs['atmosphere']['profile']['temperature'].values,self.inputs['atmosphere']['profile']['pressure'].values,self.inputs['atmosphere']['profile']['H2O'].values,self.inputs['atmosphere']['profile']['H2'].values)
-            t_chem_ph3 = 0.19047619047*1e13*np.exp(6013.6/self.inputs['atmosphere']['profile']['temperature'].values)/OH
-            quench_levels_ph3 = int(0.0)
-            for j in range(len(self.inputs['atmosphere']['profile']['temperature'].values)-1,0,-1):
-
-                if ((t_mix[j-1]/1e15) <=  (t_chem_ph3[j-1]/1e15)) and ((t_mix[j]/1e15) >=  (t_chem_ph3[j]/1e15)):
-                    quench_levels_ph3 = j
-                    break
-            #quench_levels_ph3 =0
-            print('PH3 quenched at level', quench_levels_ph3)
-            # quench ph3 now
-
-            self.inputs['atmosphere']['profile']['PH3'][0:quench_levels_ph3+1] = self.inputs['atmosphere']['profile']['PH3'][0:quench_levels_ph3+1]*0.0 + self.inputs['atmosphere']['profile']['PH3'][quench_levels_ph3]
-        if no_ph3 == True:
-            self.inputs['atmosphere']['profile']['PH3'] = self.inputs['atmosphere']['profile']['PH3']*0.0
-
-
-        
-        qvmrs=np.zeros(shape=(5))
-        qvmrs2=np.zeros(shape=(3))
-
-        if np.min(quench_levels) >-1 :
-        
-        ### quench point abundances of each
-            qvmrs[0] = self.inputs['atmosphere']['profile']['CH4'][quench_levels[0]]
-            qvmrs[1] = self.inputs['atmosphere']['profile']['H2O'][quench_levels[0]]
-            qvmrs[2] = self.inputs['atmosphere']['profile']['CO'][quench_levels[0]]
-        
-            qvmrs2[0] = self.inputs['atmosphere']['profile']['CO2'][quench_levels[1]] #change to quench point of CO-H2O-CH4 *JM( changed back to CO2 quench point for kinetics)
-
-            qvmrs[3] = self.inputs['atmosphere']['profile']['NH3'][quench_levels[2]]
-            qvmrs2[1] = self.inputs['atmosphere']['profile']['N2'][quench_levels[2]]
-
-            qvmrs2[2] = self.inputs['atmosphere']['profile']['HCN'][quench_levels[3]]
-
-            qvmrs[4]  =1- np.sum(qvmrs[:4])
-
-            ### difference between equilibrium and quench abundances above quench points
-            dq_h2o =  self.inputs['atmosphere']['profile']['H2O'][0:quench_levels[0]+1] - qvmrs[1]
-            dq_ch4 =  self.inputs['atmosphere']['profile']['CH4'][0:quench_levels[0]+1] - qvmrs[0]
-            dq_co  =  self.inputs['atmosphere']['profile']['CO'][0:quench_levels[0]+1]- qvmrs[2]
-            dq_co2 =  self.inputs['atmosphere']['profile']['CO2'][0:quench_levels[1]+1] - qvmrs2[0]
-            dq_nh3 =  self.inputs['atmosphere']['profile']['NH3'][0:quench_levels[2]+1] - qvmrs[3]
-            dq_n2  =  self.inputs['atmosphere']['profile']['NH3'][0:quench_levels[2]+1] - qvmrs2[1]
-            dq_hcn =  self.inputs['atmosphere']['profile']['HCN'][0:quench_levels[3]+1] - qvmrs2[2]
-            # first quench ch4/co/h2o
-            self.inputs['atmosphere']['profile']['CO'][0:quench_levels[0]+1] = self.inputs['atmosphere']['profile']['CO'][0:quench_levels[0]+1]*0.0 + qvmrs[2]
-            self.inputs['atmosphere']['profile']['CH4'][0:quench_levels[0]+1] = self.inputs['atmosphere']['profile']['CH4'][0:quench_levels[0]+1]*0.0 + qvmrs[0]
-            self.inputs['atmosphere']['profile']['H2O'][0:quench_levels[0]+1] = self.inputs['atmosphere']['profile']['H2O'][0:quench_levels[0]+1]*0.0 + qvmrs[1]
-
-            # including new option to rainout H2O even with diseq mixing/quenching
-            if vol_rainout == True:
-                for i in range(0,quench_levels[0]+1): 
-                    get_pvap_h2o = getattr(vj.pvaps,'H2O')
-                    pvap_h2o = get_pvap_h2o(self.inputs['atmosphere']['profile']['temperature'][i])*1e-6
-                    if pvap_h2o < qvmrs[1]:
-                    # if dq_h2o[i] > 0:
-                        self.inputs['atmosphere']['profile']['H2O'][i] = pvap_h2o
-
-                    get_pvap_ch4 = getattr(vj.pvaps,'CH4')
-                    pvap_ch4 = get_pvap_ch4(self.inputs['atmosphere']['profile']['temperature'][i])*1e-6
-                    if pvap_ch4 < qvmrs[0]:
-                    # if dq_ch4[i] > 0:
-                        self.inputs['atmosphere']['profile']['CH4'][i] = pvap_ch4
-            
-            # then quench co2, changed to CO/CH4/H2O quench point *JM ( changed back to CO2 quench point for kinetics)
-            self.inputs['atmosphere']['profile']['CO2'][0:quench_levels[1]+1] = self.inputs['atmosphere']['profile']['CO2'][0:quench_levels[1]+1]*0.0 + qvmrs2[0]
-
-            # then quench nh3 and n2
-            self.inputs['atmosphere']['profile']['NH3'][0:quench_levels[2]+1] = self.inputs['atmosphere']['profile']['NH3'][0:quench_levels[2]+1]*0.0 + qvmrs[3]
-            
-            if vol_rainout == True:
-                # bug in pvap for nh3 (in my version still), temporarily using dq_nh3
-                for i in range(0,quench_levels[2]+1): 
-                    get_pvap_nh3 = getattr(vj.pvaps,'NH3')
-                    pvap_nh3 = get_pvap_nh3(self.inputs['atmosphere']['profile']['temperature'][i])*1e-6
-                    if pvap_nh3 < qvmrs[3]:
-                        self.inputs['atmosphere']['profile']['NH3'][i] = pvap_nh3
-                #     else:
-                #         self.inputs['atmosphere']['profile']['NH3'][i] = self.inputs['atmosphere']['profile']['NH3'][i]*0.0 + qvmrs[3]
-                    # if dq_nh3[i] > 0:
-                    #     self.inputs['atmosphere']['profile']['NH3'][i] = self.inputs['atmosphere']['profile']['NH3'][i]*0.0 + qvmrs[3]  
-            
-            # # cold trap the condensibles
-            if cold_trap == True:
-                if cld_species is None and vol_rainout == True:
-                    # print("Clouds aren't turned on, we will now only cold trap H2O, CH4, and NH3 the same species being rained out") #message got annoying being printed out
-                    #H2O and CH4 have the same quench level
-                    for i in range(quench_levels[0]-2, 0, -1):
-                        for mol in ['H2O', 'CH4']:
-                            if self.inputs['atmosphere']['profile'][mol][i] < self.inputs['atmosphere']['profile'][mol][i-1]:
-                                self.inputs['atmosphere']['profile'][mol][i-1] = self.inputs['atmosphere']['profile'][mol][i]
-                    #NH3 has a different quench level
-                    for i in range(quench_levels[2]-2, 0, -1):
-                        if self.inputs['atmosphere']['profile']['NH3'][i] < self.inputs['atmosphere']['profile']['NH3'][i-1]:
-                            self.inputs['atmosphere']['profile']['NH3'][i-1] = self.inputs['atmosphere']['profile']['NH3'][i] 
-                elif cld_species is None:
-                    raise Exception("Clouds aren't turned on, and no rainout requested. No cold trapping is occuring")
-                else:
-                    for mol in cld_species:
-                        if mol == 'H2O' or mol == 'CH4':
-                            for i in range(quench_levels[1]-2, 0, -1):
-                                if self.inputs['atmosphere']['profile'][mol][i] < self.inputs['atmosphere']['profile'][mol][i-1]:
-                                    self.inputs['atmosphere']['profile'][mol][i-1] = self.inputs['atmosphere']['profile'][mol][i]
-                        elif mol == 'NH3':    
-                            #NH3 has a different quench level
-                            for i in range(quench_levels[2]-2, 0, -1):
-                                if self.inputs['atmosphere']['profile']['NH3'][i] < self.inputs['atmosphere']['profile']['NH3'][i-1]:
-                                    self.inputs['atmosphere']['profile']['NH3'][i-1] = self.inputs['atmosphere']['profile']['NH3'][i] 
-                        else: #NEEDS TO BE TESTED FOR WARMER CLOUDS 
-                            # invert abundance to find first layer of condensation by looking for deviation from constant value
-                            # inverted = self.inputs['atmosphere']['profile'][mol][::-1]
-
-                            # need to ignore the bottom 10% of layers to avoid the changes in deep atmosphere to properly identify condensation layer
-                            cutoff = int(0.1 * self.nlevel)  # Dynamically ignore bottom 10% of layers
-                            # relevant_layers = inverted[:self.nlevel - cutoff]
-                            # grad = np.abs(np.gradient(relevant_layers))  # Compute abundance gradient
-
-                            # unique_vals, counts = np.unique(inverted, return_counts=True)
-                            # mode_value = unique_vals[np.argmax(counts)]
-                            # threshold = mode_value * 0.01 # Define a threshold for significant drop (adjustable)
-
-                            # Find the first layer where the abundance starts to fall off
-                            # cond_idx = np.where(grad > threshold)[0]
-                            cond_layer = self.nlevel - cutoff #- cond_idx[0]
-
-                            for i in range(cond_layer, 0, -1): 
-                                if self.inputs['atmosphere']['profile'][mol][i] < self.inputs['atmosphere']['profile'][mol][i-1]:
-                                    self.inputs['atmosphere']['profile'][mol][i-1] = self.inputs['atmosphere']['profile'][mol][i]
-
-            self.inputs['atmosphere']['profile']['N2'][0:quench_levels[2]+1] = self.inputs['atmosphere']['profile']['N2'][0:quench_levels[2]+1]*0.0 + qvmrs2[1]
-
-            # then quench hcn
-            self.inputs['atmosphere']['profile']['HCN'][0:quench_levels[3]+1] = self.inputs['atmosphere']['profile']['HCN'][0:quench_levels[3]+1]*0.0 + qvmrs2[2]
-            
-                        
-            # lastly quench H2 accordingly
-            self.inputs['atmosphere']['profile']['H2'][0:quench_levels[0]+1] -= (dq_co + dq_ch4 + dq_h2o) 
-            self.inputs['atmosphere']['profile']['H2'][0:quench_levels[1]+1] -= (dq_co2)
-            self.inputs['atmosphere']['profile']['H2'][0:quench_levels[2]+1] -= (dq_nh3 + dq_n2)
-            self.inputs['atmosphere']['profile']['H2'][0:quench_levels[3]+1] -= (dq_hcn)
-
-            # include new option for CO2 in equilibrium with CO, H2O, H2 from equation 43 in Zahnle and Marley (2014)
-            if kinetic_CO2 == True:
-                K = 18.3*np.exp(-2376/self.inputs['atmosphere']['profile']['temperature'] - (932/self.inputs['atmosphere']['profile']['temperature'])**2)
-                fCO2 = (self.inputs['atmosphere']['profile']['CO']*self.inputs['atmosphere']['profile']['H2O'])/(K*self.inputs['atmosphere']['profile']['H2'])
-                
-                # apply the new quench starting from original CO2 quench point
-                fCO2[:quench_levels[1]] = fCO2[quench_levels[1]]
-                self.inputs['atmosphere']['profile']['CO2'][:] = fCO2[:]
-            
-        # drop the last 10 layers that I had added on for cold cases to capture the chemistry to return to the same number of original layers
-        if teff <= 250:
-            self.inputs['atmosphere']['profile'] = self.inputs['atmosphere']['profile'].iloc[:-10]
-
-            # Check if CO2 is below 1e-10, if so, zero out the values
-            if self.inputs['atmosphere']['profile']['CO2'].max() < 1e-15:
-                self.inputs['atmosphere']['profile']['CO2'] = self.inputs['atmosphere']['profile']['CO2']*0.0
-            if self.inputs['atmosphere']['profile']['CO'].max() < 1e-15:
-                self.inputs['atmosphere']['profile']['CO'] = self.inputs['atmosphere']['profile']['CO']*0.0
-        #self.inputs['atmosphere']['profile'][species] = pd.DataFrame(abunds)
-
-        return qvmrs, qvmrs2
-    
-    def premix_atmosphere_photochem_deprecate(self, opa, df=None, filename=None,firsttime=False,
-                                    mh_interp=None,cto_interp=None, **pd_kwargs):
-        """
-        Builds a dataframe and makes sure that minimum necessary parameters have been suplied.
-        Sets number of layers in model.  
-        Parameters
-        ----------
-        opa : class 
-            Opacity class from opannection : RetrieveCks() 
-        df : pandas.DataFrame or dict
-            (Optional) Dataframe with volume mixing ratios and pressure, temperature profile. 
-            Must contain pressure (bars) at least one molecule
-        filename : str 
-            (Optional) Filename with pressure, temperature and volume mixing ratios.
-            Must contain pressure at least one molecule
-        exclude_mol : list of str 
-            (Optional) List of molecules to ignore from file
-        pd_kwargs : kwargs 
-            Key word arguments for pd.read_csv to read in supplied atmosphere file 
-        """
-        print("PLEASE BEWARE THAT I AM LINEARLY INTERPOLATING BETWEEN SONORA CHEMISTRY TABLES")
-        print("THIS IS MAINLY NEEDED FOR CAPTURING THE ALKALI METALS OUTSIDE OF THE 1D PHOTOCHEM NETWORK")
-
-        if firsttime==True:
-            print("DOING THIS FOR THE FIRST TIME SO MIGHT TAKE SOME TIME")
-            
-            mh_target = mh_interp
-            cto_target = cto_interp
-            path= os.path.join(__refdata__, 'climate_INPUTS','sonora_master_arr.npz')
-            sonora_arr = np.load(path)
-            mh_arr = sonora_arr['mh']
-            cto_arr = sonora_arr['cto']
-            sp_arr = sonora_arr['species']
-            main_arr = sonora_arr['sonora']
-            pressure_sonora= sonora_arr['pressure']
-            temp_sonora=sonora_arr['temp']
-            
-            df_interp_abun=pd.DataFrame(columns=sp_arr,index=np.arange(0,1460,1),dtype='float')
-
-            
-            for i in range(len(sp_arr)):
-                if np.logical_and(sp_arr[i] != 'pressure',sp_arr[i] != 'temperature'):
-                    for ct in range(1460):
-                        func = RegularGridInterpolator((mh_arr,cto_arr),np.log10(main_arr[:,:,ct,i]),bounds_error=False, fill_value=None)
-                        df_interp_abun[sp_arr[i]][ct]= 10**func((mh_target,cto_target))
-                        if df_interp_abun[sp_arr[i]][ct] <0:
-                            df_interp_abun[sp_arr[i]][ct]=0.0
-            df_interp_abun['pressure']= pressure_sonora
-            df_interp_abun['temperature']= temp_sonora
-
-            opa.full_abunds=df_interp_abun
-
-        if not isinstance(df, type(None)):
-            if ((not isinstance(df, dict )) & (not isinstance(df, pd.core.frame.DataFrame ))): 
-                raise Exception("df must be pandas DataFrame or dictionary")
-            else:
-                self.nlevel=df.shape[0] 
-        elif not isinstance(filename, type(None)):
-            df = pd.read_csv(filename, **pd_kwargs)
-            self.nlevel=df.shape[0] 
-
-        if 'pressure' not in df.keys(): 
-            raise Exception("Check column names. `pressure` must be included.")
-
-        if ('temperature' not in df.keys()):
-            raise Exception("`temperature` not specified as a column/key name")
-        self.inputs['atmosphere']['profile'] = df.sort_values('pressure').reset_index(drop=True)
-
-        #Turn off raman for 196 premix calculations 
-        self.inputs['approx']['rt_params']['common']['raman'] = 2
-
-        self.chem_interp(opa.full_abunds)
-
     #MAKE THIS THE DEFUALT FOR NOW FOR BACK COMAPTIBILITY
     
-    def sonora(self, sonora_path, teff, chem='low'):
+    def sonora(self, sonora_path, teff, chem=None, grid=None, log_mh=0.0, cto_relative=1.0,
+               logkzz=None, fsed=None, add_clouds=True, verbose=True):
         """
-        This queries Sonora temperature profile that can be downloaded from profiles.tar on 
-        Zenodo: 
+        Sets the atmosphere (and, for Diamondback, the clouds) from the Sonora grid model 
+        nearest to the requested parameters. Gravity is not an input because it is taken from self. 
+        Download the grids with ``picaso.data.get_data('sonora_grids', ...)``:
 
-            - Bobcat Models: [profile.tar file](https://zenodo.org/record/1309035#.Xo5GbZNKjGJ)
+            - Bobcat (Marley et al. 2021): ``'bobcat'``, profile.tar on [Zenodo](https://zenodo.org/records/1309035)
+            - Diamondback (Morley et al. 2024): ``'diamondback'`` (.pt profiles + .cld cloud files), [Zenodo](https://zenodo.org/records/12735103)
+            - Elf Owl (Mukherjee et al. 2024; v2 CO2 fix from the Wogan et al. research note): ``'elfowl-*'``, [Zenodo](https://zenodo.org/records/15150865)
+            - Flame Skimmer (Mang et al. 2026): ``'flameskimmer-*'``, [Zenodo](https://zenodo.org/records/20030439)
 
-        Note gravity is not an input because it grabs gravity from self. 
+        Use ``sonora_grid_options(sonora_path)`` to see which models are on disk. 
 
         Parameters
         ----------
         sonora_path : str   
-            Path to the untarred profile.tar file from sonora grid 
+            Directory with the unpacked grid files (subdirectories are searched for all grids but Bobcat), 
+            or the directory that holds one folder per grid (e.g., $picaso_refdata/sonora_grids, with grid=)
         teff : float 
-            teff to query. does not have to be exact (it will query one the nearest neighbor)
+            Effective temperature (K). Does not have to be exact (nearest neighbor)
         chem : str 
-            Default = 'low'. There are two sonora chemistry grids. the default is use low. 
-            There is sublety to this that is going to be explained at length in the sonora grid paper. 
-            Until then, ONLY use chem='low' unless you have reached out to one of the developers. 
+            Chemistry to use. Default None is 'low' for Bobcat and 'model' for the other grids. 
+            'model' : the abundances saved in the grid file (not available for Bobcat)
+            'low' : the Channon solar-composition grid (only solar M/H and C/O)
+            'grid' : Visscher 2121 chemical equilibrium at the M/H and C/O of the selected model
+        grid : str 
+            'bobcat', 'diamondback', 'elfowl' or 'flameskimmer'. Default None detects it from the files in sonora_path
+        log_mh : float 
+            log10 metallicity relative to solar (Diamondback, Elf Owl, Flame Skimmer). Default 0
+        cto_relative : float 
+            C/O relative to solar (0.458) (Diamondback, Elf Owl, Flame Skimmer). Default 1
+        logkzz : float 
+            log10 Kzz in cgs (Elf Owl, Flame Skimmer). For Flame Skimmer None selects the chemical 
+            equilibrium models ('' or 'eq' also work). Elf Owl only has disequilibrium models, so it must be given. 
+        fsed : float 
+            Diamondback sedimentation efficiency (1, 2, 3, 4 or 8). Default None ('' or 'nc' also work) selects the cloud-free models
+        add_clouds : bool 
+            Diamondback only: also add the cloud optical properties from the matching .cld file. Default True 
+        verbose : bool 
+            Print the selected model when it is not an exact match. Default True 
         """
+        #blank strings (e.g., from a TOML file) mean "not set"
+        chem, grid, logkzz, fsed = [None if (i is None) or (str(i).strip().lower() in ('', 'none')) else i 
+                                    for i in (chem, grid, logkzz, fsed)]
+        if (logkzz is not None) and str(logkzz).lower() == 'eq': logkzz = None
+        if (fsed is not None) and str(fsed).lower() == 'nc': fsed = None
+        logkzz = None if logkzz is None else float(logkzz)
+        fsed = None if fsed is None else float(fsed)
+        if grid is None:
+            grid = _detect_sonora_grid(sonora_path)
+        grid = grid.lower().replace(' ','').replace('_','')
+        if grid not in SONORA_GRIDS:
+            raise ValueError(f"grid must be one of {SONORA_GRIDS}, not {grid}")
+        #sonora_path can also be the directory that holds one folder per grid (e.g., $picaso_refdata/sonora_grids)
+        if os.path.isdir(os.path.join(sonora_path, grid)):
+            sonora_path = os.path.join(sonora_path, grid)
+        if grid != 'bobcat':
+            return self._sonora_modern(sonora_path, grid, teff, chem=chem, log_mh=log_mh,
+                    cto_relative=cto_relative, logkzz=logkzz, fsed=fsed, add_clouds=add_clouds, verbose=verbose)
+        if chem is None: chem = 'low'
+        if chem == 'model':
+            raise ValueError("Bobcat profile files only contain the pressure-temperature profile. Use chem='low' or chem='grid'.")
         try: 
             g = self.inputs['planet']['gravity']/100 #m/s2 for sonora
         except AttributeError : 
@@ -3042,6 +3130,49 @@ class inputs():
             self.chemeq_visscher_2121(cto_absolute=0.458,log_mh=0.0)
         self.inputs['atmosphere']['sonora_filename'] = build_filename
 
+    def _sonora_modern(self, sonora_path, grid, teff, chem=None, log_mh=0.0, cto_relative=1.0,
+                       logkzz=None, fsed=None, add_clouds=True, verbose=True):
+        """Diamondback, Elf Owl and Flame Skimmer branch of `sonora`"""
+        try: 
+            g = self.inputs['planet']['gravity']/100 #m/s2 for sonora
+        except (AttributeError, TypeError, KeyError): 
+            raise Exception('Oops! Looks like gravity has not been set. Can you please run the gravity function to set gravity')
+        if chem is None: chem = 'model'
+
+        options = sonora_grid_options(sonora_path, grid=grid)
+        row = _nearest_sonora_model(options, grid, teff=teff, grav=g, log_mh=log_mh,
+                    cto_relative=cto_relative, logkzz=logkzz, fsed=fsed, verbose=verbose)
+        filename = row['filename']
+
+        df = read_sonora_model(filename)
+
+        if chem == 'model':
+            self.atmosphere(df=df)
+        else:
+            self.add_pt(df['temperature'].values, df['pressure'].values)
+            if chem == 'low':
+                self.channon_grid_low(filename=os.path.join(__refdata__,'chemistry','visscher_abunds_m+0.0_co1.0' ))
+            elif chem == 'grid':
+                self.chemeq_visscher_2121(cto_absolute=0.458*row['cto_relative'], log_mh=row['log_mh'])
+            else: 
+                raise ValueError(f"chem must be 'model', 'low' or 'grid', not {chem}")
+
+        if (grid == 'diamondback') and add_clouds and (not np.isnan(row['fsed'])):
+            cld_file = find_sonora_cloud(filename, sonora_path)
+            if cld_file is None:
+                raise Exception(f"Could not find the Diamondback cloud file for {os.path.basename(filename)} in {sonora_path}. "
+                    "Download cloud_optical_properties.zip with picaso.data.get_data('sonora_grids','diamondback') "
+                    "or set add_clouds=False for the cloudy profile without cloud opacity.")
+            self.clouds(df=read_diamondback_cld(cld_file))
+
+        if grid == 'diamondback':
+            self.inputs.setdefault('references', {})['picaso.sonora.read_diamondback_pt'] = True
+            if add_clouds and (not np.isnan(row['fsed'])):
+                self.inputs['references']['picaso.sonora.read_diamondback_cld'] = True
+        self.inputs['atmosphere']['sonora_filename'] = os.path.basename(filename)
+        self.inputs['atmosphere']['sonora_params'] = {k:float(row[k]) for k in options.columns if k != 'filename'}
+
+    @cite('10.3847/PSJ/ae0e1c', feature='Chemical equilibrium (Photochem, on the fly)')
     def chemeq_on_the_fly(self, cto_absolute, log_mh, method='sonora-approx', chemeq_solver_init_args={}):
         """
         Compute chemical equilibrium abundances for the current pressure–temperature
@@ -3078,6 +3209,7 @@ class inputs():
         - Only gas abundances returned by the solver are currently written back to
           the profile; condensate information is discarded.
         """
+        self.inputs.setdefault('references', {})['picaso.justdoit.inputs.chemeq_on_the_fly'] = True
 
         # Initialize if needed
         # NEB edit -- if climate is not initialized then we do not need to save this initialization
@@ -3126,6 +3258,7 @@ class inputs():
         for key in gases:
             self.inputs['atmosphere']['profile'][key] = gases[key]
 
+    @cite('10.3847/1538-4357/ac141d', '10.3847/1538-4357/ae47ff', feature='Chemical equilibrium (Visscher tables)')
     def chemeq_visscher_2121(self, cto_absolute, log_mh, feh_tolerance=0.1, co_tolerance=0.05):#, interp_window = 11, interp_poly=2):
         """
         Author of Data: Channon Visscher
@@ -3220,6 +3353,7 @@ class inputs():
             (Optional) How far cto_absolute is allowed to fall outside the edges of the grid
             before an exception is raised. Default = 0.05
         """
+        self.inputs.setdefault('references', {})['picaso.justdoit.inputs.chemeq_visscher_2121'] = True
         target_feh=log_mh
         target_co=cto_absolute
         directory = os.path.join(__refdata__,'chemistry','visscher_grid_2121') 
@@ -3336,6 +3470,7 @@ class inputs():
 
         self.chem_interp(a)
 
+    @cite('10.3847/1538-4357/ac141d', feature='Chemical equilibrium (Visscher tables)')
     def chemeq_visscher_1060(self, c_o, log_mh):#, interp_window = 11, interp_poly=2):
         """
         Author of Data: Channon Visscher
@@ -3374,6 +3509,7 @@ class inputs():
             Will find the nearest value to 0.0, 0.5, 1.0, 1.5, 1.7, 2.0
             Solar = 0
         """
+        self.inputs.setdefault('references', {})['picaso.justdoit.inputs.chemeq_visscher_1060'] = True
         #allowable cos 
         cos = np.array([0.25,0.5,1.0,1.5,2.0,2.5])
         #allowable fehs
@@ -3422,7 +3558,9 @@ class inputs():
         """
         Interpolates chemistry based on dataframe input of either 1460 or 1060 grid
         This particular function needs to have all molecules as columns as well as 
-        pressure and temperature
+        pressure and temperature. Only gas-phase species (see atmsetup.is_gas_species) are
+        interpolated, renormalized to sum to 1 and written to the atmosphere profile; any other
+        column (e.g. a row index, kz, or condensates like C-gr) is ignored.
         """
         #from user input
         plevel = self.inputs['atmosphere']['profile']['pressure'].values
@@ -3433,7 +3571,13 @@ class inputs():
         nc_p = chem_grid.groupby('temperature').size().values
         pressures = chem_grid['pressure'].unique()
         temps = chem_grid['temperature'].unique()
-        log_abunds = np.log10(chem_grid.drop(['pressure','temperature'],axis=1))
+        #only gas mixing ratios are interpolated, renormalized and written to the profile
+        not_gas = [i for i in chem_grid.columns if i not in ['pressure','temperature'] and not is_gas_species(i)]
+        #the preweighted tables store a row index and the visscher grids list condensates (C-gr, graphite)
+        unexpected = [i for i in not_gas if not (i in ['index', 'graphite'] or str(i).endswith('-gr'))]
+        if unexpected:
+            warnings.warn(f"chem_interp ignored columns that are not gas mixing ratios: {unexpected}")
+        log_abunds = np.log10(chem_grid.drop(['pressure','temperature']+not_gas,axis=1))
         species = log_abunds.keys()
 
         #make sure to interp on log and inv array
@@ -3509,7 +3653,11 @@ class inputs():
         abunds = 10**(((1-t_interp)* (1-p_interp) * log_abunds[i_t_low_p_low,:]) +
                      ((t_interp)  * (1-p_interp) * log_abunds[i_t_hi_p_low,:]) + 
                      ((t_interp)  * (p_interp)   * log_abunds[i_t_hi_p_hi,:]) + 
-                     ((1-t_interp)* (p_interp)   * log_abunds[i_t_low_p_hi,:]) ) 
+                     ((1-t_interp)* (p_interp)   * log_abunds[i_t_low_p_hi,:]) )
+
+        #the grids only list a subset of the species (and condensates) in the equilibrium
+        #calculation, so renormalize the gas mixing ratios to sum to 1 in every level (issue #339)
+        abunds = abunds / abunds.sum(axis=1, keepdims=True)
 
         self.inputs['atmosphere']['profile'][species] = pd.DataFrame(abunds)
 
@@ -3595,6 +3743,7 @@ class inputs():
         
         return pressure
     
+    @cite('10.1051/0004-6361/200913396', feature='P–T profile (Guillot)')
     def guillot_pt(self, Teq, T_int=100, logg1=-1, logKir=-1.5, alpha=0.5,nlevel=61, p_bottom = 1.5, p_top = -6):
         """
         Creates temperature pressure profile given parameterization in Guillot 2010 TP profile
@@ -3628,6 +3777,7 @@ class inputs():
             Pressure grid
                 
         """
+        self.inputs.setdefault('references', {})['picaso.justdoit.inputs.guillot_pt'] = True
         kv1, kv2 =10.**(logg1+logKir),10.**(logg1+logKir)
         kth=10.**logKir
 
@@ -3792,9 +3942,14 @@ class inputs():
             #cannot regrid from a course grid to a high one
             assert nt <= len(lat), f'Cannot regrid from a course grid. num_tangle={nt} and input grid has len(lat)={len_lat}'
             assert ng <= len(lon), f'Cannot regrid from a course grid. num_gangle={nt} and input grid has len(lon)={len_lon}'
-            #call regridder to get to gauss angle chevychev angle grid
-            if verbose: print(f'verbose=True;regrid=True; Regridding 3D output to ngangle={ng}, ntangle={nt}, with phase={phase}.')
-            ds = regrid_xarray(ds, num_gangle=ng, num_tangle=nt, phase_angle=phase)
+            if self.inputs['disco'].get('transit', False):
+                #call regridder to get to zenith slice, azimuthal sector grid
+                if verbose: print(f'verbose=True;regrid=True; Regridding 3D output to transit geometry with nzenith={ng}, nsector={nt}.')
+                ds = regrid_transit(ds, self.inputs['disco'])
+            else:
+                #call regridder to get to gauss angle chevychev angle grid
+                if verbose: print(f'verbose=True;regrid=True; Regridding 3D output to ngangle={ng}, ntangle={nt}, with phase={phase}.')
+                ds = regrid_xarray(ds, num_gangle=ng, num_tangle=nt, phase_angle=phase)
         else: 
             #check lat and lons match up
             assert np.array_equal(self.inputs['disco']['latitude']*180/np.pi,
@@ -4002,7 +4157,8 @@ class inputs():
             If True, this will plot out messages, letting you know if your input data is being transformed
         zero_point : str 
             Is your zero point "night_transit", or "secondary_eclipse"
-            Default, "night_transit"
+            Default, "night_transit". Reflected light always uses "secondary_eclipse", because
+            its phase 0 is full phase; asking for "night_transit" there gives a warning.
         """ 
         if isinstance(ds, type(None)):
             ds = self.inputs['atmosphere']['profile']
@@ -4018,12 +4174,15 @@ class inputs():
         if isinstance(shift, type(None)):
             shift = np.zeros(len(phases))
         
-        if zero_point == 'night_transit':   ## does not work for reflected case!
+        if zero_point == 'night_transit':
             if 'reflected' in self.inputs['disco']['calculation']:
-                if verbose: print('Switching to zero point secondary_eclipse which is required for reflected light')
-                shift=shift
+                #reflected light phase angles are star-planet-observer angles, so phase 0 is always
+                #full phase (the dayside), and the longitudes cannot be rotated to put transit at 0
+                warnings.warn("zero_point='night_transit' does not apply to reflected light, where phase 0 "
+                    "is always full phase (secondary eclipse). Using zero_point='secondary_eclipse' "
+                    "instead; pass it explicitly to silence this warning. To plot phases from transit, "
+                    "use justplotit.phase_curve(..., reorder_output=True).", UserWarning)
             else:
-                if verbose: print('The zero_point input will be deprecated in the next PICASO version as it does not work for the reflectd light case. Instead things can be reordered in the phase_curve function in justplotit.phase_curve using reorder_output keyword')                
                 shift = shift + 180
         elif zero_point == 'secondary_eclipse':
             shift=shift
@@ -4429,7 +4588,7 @@ class inputs():
     
     def clouds_reset(self):
         """Reset cloud dict to zeros"""
-        df = self.inputs['clouds']['profile']
+        df = self.inputs['clouds']['profile'].copy()
         zeros=np.zeros(196*(self.nlevel-1))
 
         #add in cloud layers 
@@ -4581,6 +4740,7 @@ class inputs():
             self.inputs['clouds']['fthin_cld'] = fthin_cld
 
 
+    @cite('10.3847/1538-3881/ae29e5', feature='Clouds (Virga)')
     def virga(self, condensates, directory,
         fsed=1, b=1, eps=1e-2, param='const', 
         mh=1, mmw=2.2, kz_min=1e5, sig=2,
@@ -4655,6 +4815,7 @@ class inputs():
             when spheres grow large enough to become aggregates (this applies only when r_mon is fixed. If N_mon is fixed instead, any value of k0 is fine). 
 
         """
+        self.inputs.setdefault('references', {})['picaso.justdoit.inputs.virga'] = True
         #stages inputs for cloudy run and also get kwargs for clouds function which we run at the end of this 
         clouds_kwargs=dict(do_holes=do_holes,fhole=fhole,fthin_cld=fthin_cld)
         self.inputs['clouds']['do_holes']=do_holes
@@ -4793,10 +4954,14 @@ class inputs():
 
         results = Parallel(n_jobs=n_cpu)(delayed(run_virga)(ilon,ilat) for ilon in range(ng) for ilat in range(nt))
         
-        wno_grid = 1e4/results[0]['wave']
-        wno_grid_sorted = sorted(wno_grid)
+        #virga returns arrays ordered by ascending wavelength (i.e. descending wavenumber).
+        #we label the data with virga's native grid here and sort the whole dataset below,
+        #so data and coordinates always stay aligned regardless of virga's ordering
+        wno_grid = 1e4/np.asarray(results[0]['wave'])
         nwno = len(wno_grid)
-        pres = results[0]['pressure']
+        pres = np.asarray(results[0]['pressure'])
+        if len(pres) != nlayer:
+            raise Exception(f'virga returned {len(pres)} pressure layers but the atmosphere has {nlayer} layers')
 
         data_vars=dict(
                 opd=(["pressure","wno","lon", "lat"], np.zeros((nlayer,nwno,ng,nt)),{'units': 'depth per layer'}),
@@ -4805,7 +4970,7 @@ class inputs():
             )
 
         i=0
-        if full_output: all_out = {f'lat{i}':{} for i in range(ng)}
+        if full_output: all_out = {f'lat{i}':{} for i in range(nt)}
         for ig in range(ng):
             for it in range(nt):
                 out = results[i];i+=1
@@ -4820,11 +4985,12 @@ class inputs():
                 lon=(["lon"], lon,{'units': 'degrees'}),#required
                 lat=(["lat"], lat,{'units': 'degrees'}),#required
                 pressure=(["pressure"], pres,{'units': 'bar'}),#required
-                # wno=(["wno"], wno_grid,{'units': 'cm^(-1)'})#required for clouds
-                wno=(["wno"], wno_grid_sorted,{'units': 'cm^(-1)'})#required for clouds
+                wno=(["wno"], wno_grid,{'units': 'cm^(-1)'})#required for clouds
             ),
             attrs=dict(description="coords with vectors"),
         )
+        #sort data AND coordinates together so that wno and pressure are ascending
+        ds_virga = ds_virga.sortby('wno').sortby('pressure')
 
         self.inputs['clouds']['profile'] = ds_virga 
         self.inputs['clouds']['wavenumber'] = ds_virga.coords['wno'].values
@@ -4913,34 +5079,42 @@ class inputs():
             ng = self.inputs['disco']['num_gangle']
             phase = self.inputs['phase_angle']
 
+        #sort data and coordinates together so wno and pressure are ascending.
+        #safe for any input order as long as the coords correctly label the data
+        ds = ds.sortby('wno').sortby('pressure')
 
-        if regrid: 
+        if regrid:
             #cannot regrid from a course grid to a high one
             assert nt <= len(lat), f'Cannot regrid from a course grid. num_tangle={nt} and input grid has len(lat)={len_lat}'
             assert ng <= len(lon), f'Cannot regrid from a course grid. num_gangle={nt} and input grid has len(lon)={len_lon}'
-            #call regridder to get to gauss angle chevychev angle grid
-            if verbose: print(f'verbose=True;regrid=True; Regridding 3D output to ngangle={ng}, ntangle={nt}, with phase={phase}.')
-            ds = regrid_xarray(ds, num_gangle=ng, num_tangle=nt, phase_angle=phase)
-        else: 
+            if self.inputs['disco'].get('transit', False):
+                #call regridder to get to zenith slice, azimuthal sector grid
+                if verbose: print(f'verbose=True;regrid=True; Regridding 3D output to transit geometry with nzenith={ng}, nsector={nt}.')
+                ds = regrid_transit(ds, self.inputs['disco'])
+            else:
+                #call regridder to get to gauss angle chevychev angle grid
+                if verbose: print(f'verbose=True;regrid=True; Regridding 3D output to ngangle={ng}, ntangle={nt}, with phase={phase}.')
+                ds = regrid_xarray(ds, num_gangle=ng, num_tangle=nt, phase_angle=phase)
+        else:
             #check lat and lons match up
             assert np.array_equal(self.inputs['disco']['latitude']*180/np.pi,
-                lat), f"""Latitudes from the GCM do not match the PICASO grid even 
-                          though the number of grid points are the same. 
-                          Most likely this could be that the input phase of {phase}, is 
-                          different from what the regridder used prior to this function. 
-                          A simple fix is to provide this function with the native 
-                          GCM xarray, turn regrid=True and it will ensure the grids are 
+                lat), f"""Latitudes from the GCM do not match the PICASO grid even
+                          though the number of grid points are the same.
+                          Most likely this could be that the input phase of {phase}, is
+                          different from what the regridder used prior to this function.
+                          A simple fix is to provide this function with the native
+                          GCM xarray, turn regrid=True and it will ensure the grids are
                           the same."""
             assert np.array_equal(self.inputs['disco']['longitude']*180/np.pi,
-                lon), f"""Longitude from the GCM do not match the PICASO grid even 
-                          though the number of grid points are the same. 
-                          Most likely this could be that the input phase of {phase}, is 
-                          different from what the regridder used prior to this function. 
-                          A simple fix is to provide this function with the native  
-                          GCM xarray, turn regrid=True and it will ensure the grids are 
+                lon), f"""Longitude from the GCM do not match the PICASO grid even
+                          though the number of grid points are the same.
+                          Most likely this could be that the input phase of {phase}, is
+                          different from what the regridder used prior to this function.
+                          A simple fix is to provide this function with the native
+                          GCM xarray, turn regrid=True and it will ensure the grids are
                           the same."""
 
-        if plot: 
+        if plot:
             if ((ng>1) & (nt>1)):
                 ds['opd'].isel(pressure=iz_plot,wno=iw_plot).plot(x='lon', y ='lat')
             elif ((ng==1) & (nt>1)):
@@ -4951,6 +5125,7 @@ class inputs():
         self.inputs['clouds']['profile'] = ds 
         self.inputs['clouds']['wavenumber'] = ds.coords['wno'].values
 
+    @cite('10.3847/1538-4357/ae5101', feature='Clouds (Nimbus)')
     def nimbus(self, condensates, mh=1, mmw=2.2, gas_mmr=None, verbose=True,
         do_holes=False,fhole=None,fthin_cld=None):
         """
@@ -4979,6 +5154,13 @@ class inputs():
         fthin_cld : float
             Scales the hole (the clear part) such that fthin_cld=0 would simply be a fully clear patch
         """
+        self.inputs.setdefault('references', {})['picaso.justdoit.inputs.nimbus'] = True
+        if Nimbus is None:
+            raise ImportError("The nimbus cloud model is not installed. Install it with "
+                "`pip install \"picaso[nimbus]\"` and install MieNet with "
+                "`pip install git+https://github.com/MieNet-org/mienet.git`. See the installation "
+                "instructions in the Nimbus tutorial: "
+                "https://natashabatalha.github.io/picaso/notebooks/C_clouds/3_RunningNimbusInPICASO.html")
         if gas_mmr is None:
             raise Exception("Nimbus requires gas_mmr to be defined. Please pass gas_mmr as a dict of condensate mass mixing ratios, e.g. gas_mmr={'H2O': 1e-6}.")
 
@@ -4999,7 +5181,7 @@ class inputs():
 
         #if this is a climate run lets make sure we have all the right inputs set
         if 'climate' in self.inputs['calculation']:
-            nimbus_kwargs = dict(condensates=condensates, fsed=fsed, mh=mh, mmw=mmw,
+            nimbus_kwargs = dict(condensates=condensates, mh=mh, mmw=mmw,
                                  gas_mmr=gas_mmr, verbose=verbose)
             cloud_kwargs = dict(patchy_do_holes=do_holes, patchy_fthin_cld=fthin_cld,
                                 patchy_fhole=fhole)
@@ -5063,7 +5245,7 @@ class inputs():
         single_form='explicit', calculate_fluxes='off', 
         w_single_form='TTHG', w_multi_form='TTHG', psingle_form='TTHG', 
         w_single_rayleigh = 'on', w_multi_rayleigh='on', psingle_rayleigh='on', 
-        get_lvl_flux = False):
+        get_lvl_flux = False, integrated_energy = False):
         """
         This function REsets all the default approximations in the code from what is in config file.
         This means that it will rewrite what is specified via config file defaults.
@@ -5116,12 +5298,35 @@ class inputs():
             Toggle rayleigh scattering on/off for multi scattering in SH
         psingle_rayleigh : str 
             Toggle rayleigh scattering on/off for psingle in SH
-        get_lvl_flux : bool 
-            This parameter returns the level by level and layer by layer 
-            fluxes in the full output
-            Default is False
+        calculate_fluxes : str 
+            Deprecated. 'on' is the same as get_lvl_flux=True, which works for both 'toon' and 'SH'.
+        get_lvl_flux : bool
+            Default is False. If True, spectrum() also returns the upward and downward fluxes at
+            every level (flux_plus, flux_minus) and layer midpoint (flux_plus_mdpt, flux_minus_mdpt)
+            in the full output under full_output['level']['thermal_fluxes'] and
+            full_output['level']['reflected_fluxes'], each with one row per level and one column
+            per wavenumber. This only adds outputs; the spectrum itself is unchanged. It costs
+            extra time and memory, which is why it is off by default.
+        integrated_energy : bool
+            Default is False. Controls the units of the level fluxes and the stellar flux. If False,
+            level fluxes are monochromatic, in the same units as the spectrum. If True, every
+            level-flux value is the energy in its wavenumber bin (erg/cm^2/s), so summing over
+            wavenumber gives the total flux at each level, as needed for an energy budget: thermal
+            level fluxes use the blackbody integrated over each bin, and star() integrates the
+            stellar flux over each bin. To reproduce the climate code's energy balance, also use
+            the same opacities and raman='none' (the climate code turns Raman scattering off).
+            For climate calculations (inputs(climate=True)) get_lvl_flux and integrated_energy
+            are always True.
         """
+        if calculate_fluxes == 'on':
+            warnings.warn("approx(calculate_fluxes='on') is deprecated: SH level fluxes now come from "
+                "get_lvl_flux=True, the same as for Toon. Setting get_lvl_flux=True.", DeprecationWarning)
+            get_lvl_flux = True
+        #climate always needs level fluxes as energies integrated over each wavenumber bin
+        if 'climate' in self.inputs['calculation']:
+            get_lvl_flux, integrated_energy = True, True
         self.inputs['approx']['get_lvl_flux'] = get_lvl_flux
+        self.inputs['approx']['integrated_energy'] = integrated_energy
 
         self.inputs['approx']['rt_method'] = rt_method
 
@@ -5163,6 +5368,7 @@ class inputs():
         self.inputs['approx']['p_reference']= p_reference
         
 
+    @cite('10.3847/1538-4357/ac658c', feature='Phase curves')
     def phase_curve(self, opacityclass,  full_output=False, 
         plot_opacity= False,n_cpu =1,verbose=True ): 
         """
@@ -5177,6 +5383,7 @@ class inputs():
         n_cpu : int 
             (Optional) Default = 1 (no parallelization). Number of cpu to parallelize calculation.
         """
+        self.inputs.setdefault('references', {})['picaso.justdoit.inputs.phase_curve'] = True
         phases = self.inputs['phase_angle']
         calculation = self.inputs['disco']['calculation']
         all_geom = self.inputs['disco']
@@ -5201,6 +5408,7 @@ class inputs():
         #return dict such that each key is a different phase 
         return {iphase:results[i] for i,iphase in enumerate(phases)}
 
+    @cite('10.1088/0004-637X/724/1/189', feature='Bond albedo')
     def bond_albedo(self, opacityclass, n_phase=12, phase_grid=None, num_gangle=8,
         num_tangle=8, n_cpu=1, verbose=False):
         """
@@ -5255,6 +5463,7 @@ class inputs():
         >>out = case.bond_albedo(opa, n_phase=12)
         >>out['bond_albedo']
         """
+        self.inputs.setdefault('references', {})['picaso.justdoit.inputs.bond_albedo'] = True
         #a Bond albedo needs an illuminating star
         if 'nostar' in str(self.inputs['star'].get('database', 'nostar')):
             raise Exception('bond_albedo requires a star. Set one with the `star` function.')
@@ -5422,10 +5631,58 @@ class inputs():
         else :
             self.inputs['planet']['T_eff'] = 0
     
+    def _climate_summary(self, diseq_chem, cloudy, moist, rfacv):
+        """Short 'label: value' descriptions of a climate run, for the header of its progress printout."""
+        planet = self.inputs['planet']
+        pressure = self.inputs['climate']['pressure']
+        chem_params = self.inputs['approx']['chem_params']
+        options = [name for name in ('quench', 'cold_trap', 'vol_rainout', 'no_ph3') if chem_params.get(name, False)]
+        chemistry = self.inputs['approx'].get('chem_method') or 'fixed by the preweighted ck table'
+        if diseq_chem:
+            chemistry += ' (disequilibrium)'
+        if options:
+            chemistry += ' + ' + ', '.join(options)
+        return [f"{'irradiated' if rfacv else 'not irradiated'}",
+                f"Teff {planet['T_eff']:g} K",
+                f"gravity {planet['gravity']*0.01:g} m/s2",
+                f"{len(pressure)} levels, {np.min(pressure):.2g}-{np.max(pressure):.3g} bar",
+                f"chemistry: {chemistry}",
+                f"clouds: {self._cloud_label(cloudy) or 'no'}",
+                f"moist adiabat: {'yes' if moist else 'no'}"]
+
+    def _cloud_label(self, cloudy):
+        """'virga' or 'nimbus' for a self-consistent cloud, 'fixed' for a cloud added with clouds(), else None."""
+        if cloudy:
+            return self.inputs['climate'].get('cld_model', 'virga')
+        return 'fixed' if self._fixed_cloud(cloudy) else None
+
+    def _fixed_cloud(self, cloudy):
+        """True if climate() should hold a cloud fixed: one was added with clouds() and virga() was not set up."""
+        return (not cloudy) and (not isinstance(self.inputs['clouds'].get('profile'), type(None)))
+
+    def _check_fixed_cloud(self, pressure):
+        """
+        A fixed cloud has one row per (layer, wavenumber) of the climate pressure grid. Raises an
+        error if it was made for a different grid (e.g. clouds() was called before inputs_climate()).
+        """
+        df = self.inputs['clouds']['profile']
+        nlayer = len(pressure) - 1
+        nwave = len(self.inputs['clouds']['wavenumber'])
+        fix = 'Call clouds() after inputs_climate() so the cloud is made on the climate pressure grid.'
+        if len(df) != nlayer*nwave:
+            raise Exception(f'The fixed cloud has {len(df)} rows but the climate grid needs {nlayer} layers x {nwave} wavenumbers. {fix}')
+        if 'pressure' in df.keys():
+            #cloud layers should line up with the climate layers to within half a layer
+            log_layer = np.log10(np.sqrt(pressure[1:]*pressure[:-1]))
+            log_cld = np.log10(np.sort(df['pressure'].unique()))
+            if (len(log_cld) != nlayer) or np.any(np.abs(log_cld - np.sort(log_layer)) > 0.5*np.min(np.abs(np.diff(log_layer)))):
+                raise Exception(f'The pressures of the fixed cloud do not match the climate pressure layers. {fix}')
+
     def interpret_run(self):
         print('SUMMARY')
         print('-------')
-        print('Clouds:', self.inputs['climate'].get('cloudy',False))
+        cloudy = self.inputs['climate'].get('cloudy',False)
+        print('Clouds:', self._cloud_label(cloudy) or False)
         for i,j in self.inputs['approx']['chem_params'].items(): print(i,j)
         print('Moist Adiabat:', self.inputs['climate']['moistgrad'])
 
@@ -5536,11 +5793,11 @@ class inputs():
         self.inputs['climate']['inject_beam'] = inject_beam
         self.inputs['climate']['beam_profile'] = beam_profile
     
+    @cite('10.3847/1538-4357/ac9f48', '10.3847/1538-4357/ae47ff', feature='Climate')
     def climate(self, opacityclass, save_all_profiles = False, with_spec=False,
         save_all_kzz = False, diseq_chem = False, self_consistent_kzz =True
-        ,verbose=True, damping=False):#,
+        ,verbose=True, damping=False, watch=None):#,
         #chemeq_first=True
-       #deprecate: on_fly=False,gases_fly=None, as_dict=True, kz = None, 
         """
         Top Function to run the Climate Model
 
@@ -5563,9 +5820,19 @@ class inputs():
         diseq_chem : bool
             If you want to run `on-the-fly' mixing (takes longer),True/False
         self_consistent_kzz : bool
-            If you want to run MLT in convective zones and Moses in the radiative zones
-        verbose : bool
-            If True, triggers prints throughout code
+            If you want to run MLT in convective zones and Moses in the radiative zones.
+            When a kzz profile is computed (clouds, diseq_chem or save_all_kzz), the
+            converged kzz is returned as the `kz` column of `ptchem_df` (cm2/s).
+        verbose : bool or int
+            Progress printout (see the climate tutorials for how to read it).
+            False/0 = silent, True/1 = one line per outer iteration of each stage,
+            2 = also every Newton step and the chemistry/kzz/cloud update messages.
+        watch : None, str, callable, or list
+            (Optional) Follow the convergence while it runs. None (default) = off, at no cost.
+            'plot' = live figure of the T(P) profile and its convergence (in a notebook it
+            redraws in place); a path ending in '.jsonl' = one JSON event per line, which can be
+            followed from another terminal (`tail -f`) or read with climate_log.read_climate_log;
+            a callable = called with each event dict (see picaso.climate_log).
         damping : bool
             (Optional) Only used when diseq_chem=True. If True, under-relax the
             temperature update in the coupled temperature<->photochem iteration
@@ -5573,7 +5840,12 @@ class inputs():
             period-2 limit cycles that can otherwise prevent convergence. Has no
             effect on chemical-equilibrium runs. Default False.
         """
-        #save to user 
+        self.inputs.setdefault('references', {})['picaso.justdoit.inputs.climate'] = True
+        if diseq_chem:
+            self.inputs['references']['picaso.climate.update_quench_levels'] = True
+        if getattr(getattr(opacityclass, 'get_opacities', None), '__name__', '') == 'get_opacities_deq_onfly':
+            self.inputs['references']['picaso.optics.RetrieveCKs.mix_my_opacities_gasesfly'] = True
+        #save to user
         all_out = {}
         
         #get necessary parameters from opacity ck-tables 
@@ -5620,6 +5892,10 @@ class inputs():
         if rfacv==0:compute_reflected=False
         else:compute_reflected=True
         compute_thermal = True #always true 
+        #climate uses the Toon level fluxes (climate.get_fluxes): thermal always, reflected when irradiated
+        self.inputs['references']['picaso.fluxes.get_thermal_1d'] = True
+        if compute_reflected:
+            self.inputs['references']['picaso.fluxes.get_reflected_1d'] = True
 
         all_profiles= []
         all_opd = []
@@ -5690,8 +5966,7 @@ class inputs():
         #logmh = self.inputs['atmosphere'].get('mh',None)
         #logmh = float(logmh) if logmh is not None else 0
         #mh = 10**logmh
-        sigma_sb = 0.56687e-4 # stefan-boltzmann constant
-        
+
         col_den = 1e6*(pressure[1:] -pressure[:-1] ) / (grav/0.01) # cgs g/cm^2
         nlevel = len(pressure)
         tidal = tidal_flux(Teff, nlevel, pressure, col_den, InjectionBundle)
@@ -5701,10 +5976,14 @@ class inputs():
                 for i in range(nlevel):
                     print(pressure[i],tidal[i])
         # old tidal flux calculation without energy injection function
-        # tidal = np.zeros_like(pressure) - sigma_sb *(Teff**4)
+        # tidal = np.zeros_like(pressure) - SIGMA_SB *(Teff**4)
 
         # cloud inputs
         cloudy = self.inputs['climate'].get('cloudy',False)
+        #a cloud added with clouds() (and not virga()) is a fixed cloud: its opacity is included at
+        #every step but it is not recomputed as the T(P) profile changes
+        fixed_cloud = self._fixed_cloud(cloudy)
+        if fixed_cloud: self._check_fixed_cloud(pressure)
 
         #kzz treatment ? lets store a constant kz profile if it exists 
         #DO I NEED A KZZ? 
@@ -5781,43 +6060,60 @@ class inputs():
                                         +[i[1] for i in nimbus_specific]))
 
 
-        if verbose: self.interpret_run()
-
-        if not diseq_chem:#chemeq_first: 
-            final_conv_flag, pressure, temp, dtdp, nstr_new, flux_net_ir_final, flux_net_v_final, flux_plus_final,   \
-                chem_out,cld_out,  all_profiles,  all_opd,all_kzz=run_chemeq_climate_workflow(self,
-                    nofczns,nstr, #tracks convective zones 
-                    TEMP1,pressure, #Atmosphere
-                    AdiabatBundle, #t_table, p_table, grad, cp, 
-                    opacityclass, grav, 
-                    rfaci, rfacv,  tidal, #energy balance 
-                    Opagrid, #delta_wno, tmin, tmax, 
-                    CloudParameters,#cloudy,cld_species,mh,fsed,beta,param_flag,mieff_dir ,opd_cld_climate,g0_cld_climate,w0_cld_climate, #scattering/cloud properties 
-                    save_profile,all_profiles, all_opd,
-                    verbose=verbose, moist = moist,
-                    save_kzz=save_all_kzz, self_consistent_kzz=self_consistent_kzz)
-
-
-        if diseq_chem: 
-            final_conv_flag, pressure, temp, dtdp, nstr_new, flux_net_ir_final, flux_net_v_final, flux_plus_final,   \
-                chem_out,cld_out,  all_profiles,  all_opd, all_kzz = run_diseq_climate_workflow(self, nofczns, nstr, TEMP1, pressure,
-                        AdiabatBundle,opacityclass,
-                        grav,
-                        rfaci,rfacv,tidal,
-                        Opagrid,
-                        CloudParameters,
-                        save_profile,all_profiles,all_opd,
+        reporter = ClimateReporter(verbose, watch)
+        if reporter.on:
+            reporter.start(pressure, TEMP1, summary=self._climate_summary(diseq_chem, cloudy, moist, rfacv),
+                           n_stages=3 if diseq_chem else 4)
+        #the climate functions find the reporter here (climate.climate_reporter)
+        self.climate_reporter = reporter
+        try:
+            if not diseq_chem:#chemeq_first: 
+                final_conv_flag, pressure, temp, dtdp, nstr_new, flux_net_ir_final, flux_net_v_final, flux_plus_final,   \
+                    chem_out,cld_out,  all_profiles,  all_opd,all_kzz=run_chemeq_climate_workflow(self,
+                        nofczns,nstr, #tracks convective zones 
+                        TEMP1,pressure, #Atmosphere
+                        AdiabatBundle, #t_table, p_table, grad, cp, 
+                        opacityclass, grav, 
+                        rfaci, rfacv,  tidal, #energy balance 
+                        Opagrid, #delta_wno, tmin, tmax, 
+                        CloudParameters,#cloudy,cld_species,mh,fsed,beta,param_flag,mieff_dir ,opd_cld_climate,g0_cld_climate,w0_cld_climate, #scattering/cloud properties 
+                        save_profile,all_profiles, all_opd,
                         verbose=verbose, moist = moist,
-                        save_kzz=save_all_kzz, self_consistent_kzz=self_consistent_kzz, damping=damping)
+                        save_kzz=save_all_kzz, self_consistent_kzz=self_consistent_kzz)
+
+            if diseq_chem: 
+                final_conv_flag, pressure, temp, dtdp, nstr_new, flux_net_ir_final, flux_net_v_final, flux_plus_final,   \
+                    chem_out,cld_out,  all_profiles,  all_opd, all_kzz = run_diseq_climate_workflow(self, nofczns, nstr, TEMP1, pressure,
+                            AdiabatBundle,opacityclass,
+                            grav,
+                            rfaci,rfacv,tidal,
+                            Opagrid,
+                            CloudParameters,
+                            save_profile,all_profiles,all_opd,
+                            verbose=verbose, moist = moist,
+                            save_kzz=save_all_kzz, self_consistent_kzz=self_consistent_kzz, damping=damping)
+            reporter.finish(final_conv_flag, temp)
+        finally:
+            del self.climate_reporter
+
         #all output to user
         all_out['pressure'] = pressure
         all_out['temperature'] = temp
+        #keep the converged self-consistent kzz with the profile so it is saved with the .pt file
+        if need_kzz and self_consistent_kzz:
+            kz = self.inputs['atmosphere']['kzz'].get('latest_kzz')
+            if isinstance(kz, np.ndarray) and len(kz) == len(chem_out):
+                if 'kz' in chem_out: chem_out['kz'] = kz
+                else: chem_out.insert(2, 'kz', kz)
         all_out['ptchem_df'] = chem_out
         all_out['dtdp'] = dtdp
         all_out['cvz_locs'] = nstr_new
         all_out['flux_ir_attop']=flux_plus_final
         flux_net_final = rfacv * flux_net_v_final + rfaci* flux_net_ir_final + tidal
-        all_out['fnet/fnetir']=flux_net_final/flux_net_ir_final
+        #net IR flux can be exactly zero in a layer, the ratio is nan there
+        all_out['fnet/fnetir']=np.divide(flux_net_final, flux_net_ir_final,
+                                         out=np.full(np.shape(flux_net_final), np.nan),
+                                         where=flux_net_ir_final!=0)
         all_out['converged']=final_conv_flag
         all_out['flux_balance']=dict(flux_net_ir=flux_net_ir_final, 
                                     flux_net_v = flux_net_v_final,
@@ -5837,10 +6133,14 @@ class inputs():
             elif cld_model == 'nimbus':
                 all_out['nimbus_output'] = cld_out
             #all_out['cld_output_final'] = df_cld_final
+        elif fixed_cloud:
+            #the cloud that was held fixed, so it can be saved with the profile
+            all_out['cld_df'] = self.inputs['clouds']['profile'].copy()
 
         if save_all_profiles: 
             all_out['all_profiles'] = all_profiles 
             all_out['all_opd'] = all_opd
+        if save_all_profiles or save_all_kzz:
             all_out['all_kzz'] = all_kzz
 
         if with_spec:
@@ -5861,8 +6161,108 @@ class inputs():
             df_spec = self.spectrum(opacityclass,full_output=True,calculation='thermal')    
             all_out['spectrum_output'] = df_spec 
 
-        #suggest retiring this and always returning dict 
+        #suggest retiring this and always returning dict
         return all_out
+
+    def energy_budget(self, opacityclass, rfacv=None):
+        """
+        Radiative energy budget of an atmosphere at a FIXED temperature, from the level fluxes
+        (see ``approx(get_lvl_flux=True)``). The output has the same format as ``climate()``
+        so it can be passed to ``justplotit.flux_analyzer``.
+
+        It uses the atmosphere and cloud currently in this bundle. To change them, use the usual
+        functions first, e.g. ``atmosphere(df=clima_out['ptchem_df'])`` for the converged profile of a
+        climate run (or any other profile), ``clouds(...)`` to add a cloud, ``clouds_reset()`` to
+        remove it. This is useful to see what a change does *before* the temperature responds to it,
+        e.g. adding a cloud to a converged cloud-free atmosphere (the cloud radiative effect),
+        or to check how close any profile (retrieved, parameterized, ...) is to radiative-convective
+        equilibrium (``tint_computed``, see ``justplotit.equilibrium_check``).
+        The calculation runs on a copy of this bundle, so the bundle itself is not changed. The
+        opacities, star, Raman setting, etc. are those of this bundle (for a climate bundle, those
+        of the climate code).
+
+        Parameters
+        ----------
+        opacityclass : class
+            Opacity class from `justdoit.opannection`
+        rfacv : float
+            (Optional) Fraction of the stellar flux that heats the atmosphere (as in ``inputs_climate``).
+            Default is the climate value of this bundle.
+
+        Returns
+        -------
+        dict
+            pressure (levels, bars), temperature, ptchem_df, cld_df (if there is a cloud),
+            flux_balance (net stellar and thermal fluxes at each level, as in ``climate()``),
+            flux_ir_attop (outgoing thermal flux in each wavenumber bin),
+            spectrum_output (thermal spectrum with full output),
+            level_fluxes (wavenumber, and stellar_down/up, thermal_down/up at each level and
+            wavenumber, erg/cm2/s per bin), and the top-of-atmosphere budget in erg/cm2/s:
+            absorbed_stellar (rfacv x net stellar), outgoing_thermal, internal_heat (sigma T_eff^4),
+            imbalance (absorbed + internal - outgoing, zero for a converged model) and bond_albedo.
+            For radiative-convective equilibrium: flux_net_radiative (net upward radiative flux at each
+            level, rfaci x thermal - rfacv x absorbed stellar, which equals the internal heat through the
+            radiative zone in equilibrium) and tint_computed, the same flux as a temperature,
+            sign(F) (|F|/sigma)^(1/4), to compare with T_int (T_eff for a brown dwarf). It is negative
+            where the net radiative flux points down, i.e. more energy flows down into the layers below
+            than comes up out of them (they gain energy and would warm).
+        """
+        bundle = copy.deepcopy(self)
+        approx = bundle.inputs['approx']
+        if not (approx.get('get_lvl_flux',False) and approx.get('integrated_energy',False)):
+            raise Exception('energy_budget needs approx(get_lvl_flux=True, integrated_energy=True), '
+                            'called before star() (climate runs always have this)')
+        if isinstance(rfacv, type(None)):
+            rfacv = bundle.inputs['climate'].get('rfacv', None)
+            if isinstance(rfacv, type(None)):
+                raise Exception('Please supply rfacv (the fraction of stellar flux that heats the atmosphere)')
+        rfaci = bundle.inputs['climate'].get('rfaci', 1)
+
+        #starlight: a single column lit at mu0=0.5, which is the geometry of the climate code
+        nostar = ('browndwarf' in bundle.inputs['calculation']) or ('nostar' in str(bundle.inputs['star']['database']))
+        if not nostar:
+            bundle.phase_angle(0, num_gangle=1, num_tangle=1)
+            refl = bundle.spectrum(opacityclass, calculation='reflected', full_output=True)
+            stellar = refl['full_output']['level']['reflected_fluxes']
+        #thermal emission
+        bundle.phase_angle(0)
+        therm = bundle.spectrum(opacityclass, calculation='thermal', full_output=True)
+        thermal = therm['full_output']['level']['thermal_fluxes']
+
+        lw_down, lw_up = np.array(thermal['flux_minus']), np.array(thermal['flux_plus'])
+        if nostar:
+            sw_down, sw_up = np.zeros_like(lw_down), np.zeros_like(lw_down)
+        else:
+            sw_down, sw_up = np.array(stellar['flux_minus']), np.array(stellar['flux_plus'])
+
+        #same sign conventions as climate(): net stellar is negative (it goes down), net thermal is positive
+        flux_net_v = -np.sum(sw_down - sw_up, axis=1)
+        flux_net_ir = np.sum(lw_up - lw_down, axis=1)
+        internal = c.sigma_sb.cgs.value*(bundle.inputs['planet'].get('T_eff') or 0)**4
+        tidal = np.zeros_like(flux_net_ir) - internal
+        flux_net_radiative = rfacv*flux_net_v + rfaci*flux_net_ir
+        flux_net = flux_net_radiative + tidal
+        sigma = c.sigma_sb.cgs.value
+        incident = np.sum(sw_down[0])
+
+        out = dict(pressure=np.array(therm['full_output']['level']['pressure']),
+                   temperature=np.array(therm['full_output']['level']['temperature']),
+                   ptchem_df=bundle.inputs['atmosphere']['profile'],
+                   flux_balance=dict(flux_net_ir=flux_net_ir, flux_net_v=flux_net_v, tidal=tidal,
+                                     rfacv=rfacv, rfaci=rfaci, flux_net=flux_net),
+                   flux_ir_attop=lw_up[0],
+                   spectrum_output=therm,
+                   level_fluxes=dict(wavenumber=opacityclass.wno, stellar_down=sw_down, stellar_up=sw_up,
+                                     thermal_down=lw_down, thermal_up=lw_up),
+                   absorbed_stellar=-rfacv*flux_net_v[0], outgoing_thermal=flux_net_ir[0],
+                   internal_heat=internal, imbalance=-flux_net[0],
+                   bond_albedo=np.sum(sw_up[0])/incident if incident > 0 else np.nan,
+                   flux_net_radiative=flux_net_radiative,
+                   #signed so that a net downward flux shows up as a negative temperature
+                   tint_computed=np.sign(flux_net_radiative)*(np.abs(flux_net_radiative)/sigma)**0.25)
+        if not isinstance(bundle.inputs['clouds']['profile'], type(None)):
+            out['cld_df'] = bundle.inputs['clouds']['profile']
+        return out
 
 
 def get_targets():
@@ -5878,7 +6278,7 @@ def get_targets():
         planets_df[i] = planets_df[i].astype(float,errors='ignore')
 
     return planets_df
-def load_planet(df, opacity, phase_angle = 0, stellar_db='ck04models', verbose=False,  **planet_kwargs):
+def load_planet(df, opacity, phase_angle = 0, stellar_db='phoenix', verbose=False,  **planet_kwargs):
     """
     Wrapper to simplify PICASO run. This really turns picaso into a black box. This was created 
     specifically Sagan School tutorial. It grabs planet parameters from the user supplied df, then 
@@ -5893,8 +6293,8 @@ def load_planet(df, opacity, phase_angle = 0, stellar_db='ck04models', verbose=F
     phase_angle : float 
         Observing phase angle (radians)
     stellar_db : str 
-        Stellar database to pull from. Default is ck04models but you can also 
-        use phoenix if you have those downloaded.
+        Stellar database to pull from. Default is phoenix but you can also 
+        use ck04models if you have those downloaded.
     verbose : bool , options
         Print out warnings 
     planet_kwargs : dict 
@@ -6013,7 +6413,7 @@ def jupiter_cld():
 def HJ_pt():
     """Function to get Jupiter's PT profile"""
     return os.path.join(__refdata__, 'base_cases','HJ.pt')
-def HJ_pt_3d(as_xarray=False,add_kz=False, input_file = os.path.join(__refdata__, 'base_cases','HJ_3d.pt')):
+def HJ_pt_3d(as_xarray=False,add_kz=False, input_file = None):
     """Function to get Jupiter's PT profile
     
     Parameters
@@ -6026,7 +6426,7 @@ def HJ_pt_3d(as_xarray=False,add_kz=False, input_file = os.path.join(__refdata__
         point to input file in the same format as mitgcm example 
         file in base_cases/HJ_3d.pt
     """
-    #input_file = os.path.join(__refdata__, 'base_cases','HJ_3d.pt')
+    if input_file is None: input_file = os.path.join(__refdata__, 'base_cases','HJ_3d.pt')
     threed_grid = pd.read_csv(input_file,sep=r'\s+',names=['p','t','k'])
     all_lon= threed_grid.loc[np.isnan(threed_grid['k'])]['p'].values
     all_lat=  threed_grid.loc[np.isnan(threed_grid['k'])]['t'].values

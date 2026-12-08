@@ -6,20 +6,32 @@ from numpy import exp, zeros, where, sqrt, cumsum , pi, outer, sinh, cosh, min, 
 import astropy.units as u
 import virga.justdoit as vj
 
-from .fluxes import get_reflected_1d,get_thermal_1d
-#from .fluxes import get_thermal_1d_newclima, get_thermal_1d_gfluxi,get_reflected_1d_gfluxv #deprecated
+from .fluxes import get_reflected_1d,get_thermal_1d, SIGMA_SB
 from .atmsetup import ATMSETUP, normalize_exclude_mol
 from .optics import compute_opacity
 from .disco import compress_thermal
 from .deq_chem import get_quench_levels
+from .climate_log import (ClimateReporter, new_newton_diagnostics, N_NEWTON_COLUMNS, NEWTON_CONTINUE,
+                          NEWTON_CONVERGED, NEWTON_STALLED, NEWTON_AT_ROOT, NEWTON_NAN)
 
 import os
 
 from collections import namedtuple
+from .references import cite
 
 
 convergence_criteriaT = namedtuple('Conv',['max_inner_iterations','max_outer_iterations','inner_threshold','outer_threshold','step_multiplier'])
 
+def climate_reporter(bundle, verbose):
+    """
+    The progress reporter of the climate run in progress (set up by justdoit.inputs.climate),
+    or a new one built from `verbose` if these functions are called on their own.
+    See climate_log.ClimateReporter.
+    """
+    reporter = getattr(bundle, 'climate_reporter', None)
+    return reporter if reporter is not None else ClimateReporter(verbose)
+
+@cite('10.1088/0004-637X/797/1/41', '10.3847/1538-4357/ad18c2', '10.3847/2515-5172/add407', feature='Disequilibrium chemistry (quenching)')
 def update_quench_levels(bundle, Atmosphere, kz, grav,verbose=False): 
     """
     Compute and update the quench levels for disequilibrium chemistry
@@ -187,6 +199,9 @@ def run_diseq_climate_workflow(bundle, nofczns, nstr, temp, pressure,
     convergence_criteria = convergence_criteriaT(max_inner_iterations=10, max_outer_iterations=max_outer_iterations, inner_threshold=5.0, outer_threshold=4.0, step_multiplier=7.0) 
 
     final=False
+    climate_reporter(bundle, verbose).stage("Relax the initial guess with disequilibrium chemistry",
+        "Convective zone held at the guess (rcb_guess); kzz and quenched (or photochemical) abundances are "
+        "recomputed every iteration.")
     profile_flag, pressure, temperature, dtdp,CloudParameters,cld_out,flux_net_ir_layer,flux_net_v_layer,flux_plus_ir_attop,all_profiles,all_opd,all_kzz =profile(
             bundle, nofczns, nstr, temp, pressure, 
             AdiabatBundle,opacityclass,
@@ -278,6 +293,9 @@ def run_chemeq_climate_workflow(bundle, nofczns, nstr, temp, pressure,
     final = False
     
     convergence_criteria = convergence_criteriaT(max_inner_iterations=10, max_outer_iterations=7, inner_threshold=10.0, outer_threshold=5.0, step_multiplier=7.0)       
+    reporter = climate_reporter(bundle, verbose)
+    reporter.stage("Relax the initial guess",
+                   "Convective zone held at the guess (rcb_guess); loose tolerance to get T(P) roughly right.")
     
     profile_flag,pressure, temperature, dtdp,  CloudParameters,cld_out,flux_net_ir_layer, flux_net_v_layer, flux_plus_ir_attop,all_profiles, all_opd,all_kzz = profile(bundle,
             nofczns,nstr, #tracks convective zones 
@@ -301,6 +319,7 @@ def run_chemeq_climate_workflow(bundle, nofczns, nstr, temp, pressure,
     convergence_criteria = convergence_criteriaT(max_inner_iterations, max_outer_iterations, inner_threshold, outer_threshold, step_multiplier)
 
     final = False
+    reporter.stage("Refine", "Same convective zone, stricter tolerance.")
     
     profile_flag,pressure, temperature, dtdp,CloudParameters,cld_out,flux_net_ir_layer, flux_net_v_layer, flux_plus_ir_attop,  all_profiles, all_opd,all_kzz = profile(bundle,
             nofczns,nstr, #tracks convective zones 
@@ -382,11 +401,9 @@ def get_kzz(grav,tidal,flux_net_ir_layer, flux_plus_ir_attop,Adiabat,nstr, Atmos
 
     f_sum = np.sum(flux_plus_ir_attop)
 
-    sigmab =  0.56687e-4 #cgs
-
-    teff_now = (f_sum/sigmab)**0.25
-    target_teff = (abs(tidal[0])/sigmab)**0.25
-    flx_min = sigmab*((target_teff*0.05)**4)
+    teff_now = (f_sum/SIGMA_SB)**0.25
+    target_teff = (abs(tidal[0])/SIGMA_SB)**0.25
+    flx_min = SIGMA_SB*((target_teff*0.05)**4)
     
     #print("Teff now ", teff_now, "Target Teff ", target_teff)
 
@@ -809,7 +826,558 @@ def lu_backsubs(a, n, ntot, indx, b):
     return b
 
 @jit(nopython=True, cache=True)
-def t_start(nofczns,nstr,convergence_criteria,# 
+def reconstruct_adiabat(temp, rad_temp, pressure, nstr, nofczns, AdiabatBundle, Atmosphere, moist, grad_from_rad):
+    """
+    Reconstructs the temperature profile zone by zone: radiative levels are copied
+    from rad_temp, then the adiabatic lapse rate is applied in the convective zone below.
+    Zones are processed in order (radiative then convective) so that when zones share
+    a boundary level (e.g. nstr[3]==nstr[2]) the same value wins as in t_start.
+
+    Parameters
+    ----------
+    temp : array
+        Temperature profile (updated in place).
+    rad_temp : array
+        Temperatures to use at the radiative levels.
+    pressure : array
+        Pressure profile.
+    nstr : array
+        Convective zone indices.
+    nofczns : int
+        Number of convective zones.
+    AdiabatBundle : namedtuple
+        Adiabat information.
+    Atmosphere : namedtuple
+        Atmosphere information.
+    moist : bool
+        If True, use moist adiabat.
+    grad_from_rad : bool
+        If True, evaluate the lapse rate at rad_temp[j-1] (as in the t_start jacobian),
+        otherwise at the reconstructed temp[j-1] (as in the t_start line search).
+
+    Returns
+    -------
+    temp : array
+        Updated temperature profile.
+    """
+    for nb in range(0, 3 * nofczns, 3):
+        n_top_b = nstr[nb] + 1 # top of rad zone
+        if nb == 0:
+            n_top_b -= 1
+        n_strt_b = nstr[nb + 1] # top of conv zone
+        n_conv_top_b = n_strt_b + 1
+        n_bot_b = nstr[nb + 2] + 1 # bottom of conv zone
+
+        for j1 in range(n_top_b, n_strt_b + 1):
+            temp[j1] = rad_temp[j1]
+
+        for j1 in range(n_conv_top_b, n_bot_b + 1):
+            press = sqrt(pressure[j1 - 1] * pressure[j1])
+            # update temp before throwing to moist_grad function
+            Atmosphere = replace_temp(Atmosphere, temp)
+            if grad_from_rad == True:
+                t_grad = rad_temp[j1 - 1]
+            else:
+                t_grad = temp[j1 - 1]
+            if moist == True:
+                grad_x, cp_x = moist_grad(t_grad, press, AdiabatBundle, Atmosphere, j1 - 1)
+            else:
+                grad_x, cp_x = did_grad_cp(t_grad, press, AdiabatBundle)
+
+            temp[j1] = exp(log(temp[j1 - 1]) + grad_x * (log(pressure[j1]) - log(pressure[j1 - 1])))
+    return temp
+
+@jit(nopython=True, cache=True)
+def get_f_vec(nstr, nofczns, temp, flux_net, flux_net_midpt):
+    """
+    Maps net fluxes at radiative levels and layers to the residual vector f_vec.
+
+    Parameters
+    ----------
+    nstr : array
+        Convective zone indices.
+    nofczns : int
+        Number of convective zones.
+    temp : array
+        Temperature profile.
+    flux_net : array
+        Net fluxes at levels.
+    flux_net_midpt : array
+        Net fluxes at layer midpoints.
+
+    Returns
+    -------
+    f_vec : array
+        Residual vector.
+    n_total : int
+        Total number of radiative points.
+    sum_f2 : float
+        Sum of squared residuals.
+    sum_temp2 : float
+        Sum of squared temperatures at radiative points.
+    test : float
+        Maximum absolute residual.
+    """
+    n_top_r = nstr[0] - 1
+    nao = n_top_r
+    n_total = 0
+    f_vec = np.zeros(len(flux_net)) # initialize with max possible size
+    
+    sum_f2 = 0.0
+    sum_temp2 = 0.0
+    test = 0.0
+
+    flag_nao = 0
+    if nao < 0:
+        nao_temporary = nao
+        nao = 0
+        flag_nao = 1
+
+    for nca in range(0, 3 * nofczns, 3):
+        n_top_a = nstr[nca]
+        n_strt_a = nstr[nca + 1]
+        n_bot_a = nstr[nca + 2] + 1
+
+        if n_top_a == n_top_r + 1:
+            f_vec[0] = flux_net[n_top_r + 1]
+            sum_f2 += f_vec[0]**2
+            sum_temp2 += temp[0]**2
+            if abs(f_vec[0]) > test:
+                test = abs(f_vec[0])
+            n_total += 1
+
+        for j in range(n_top_a + 1, n_strt_a + 1):
+            f_vec[j - nao] = flux_net_midpt[j - 1]
+            sum_f2 += f_vec[j - nao]**2
+            sum_temp2 += temp[j - nao]**2 # preserved original logic
+            if abs(f_vec[j - nao]) > test:
+                test = abs(f_vec[j - nao])
+            n_total += 1
+
+        if flag_nao == 1:
+            nao = nao_temporary
+            flag_nao = 0
+
+        nao += n_bot_a - n_strt_a
+
+    return f_vec[:n_total], n_total, sum_f2, sum_temp2, test
+
+@jit(nopython=True, cache=True)
+def compute_jacobian(temp_old, nstr, nofczns, n_total, rfaci, rfacv, tidal,
+                     Atmosphere, OpacityWEd, OpacityNoEd, ScatteringPhase, Disco, Opagrid, AdiabatBundle,
+                     F0PI, compute_reflected, compute_thermal, do_holes, fhole, hole_OpacityWEd, hole_OpacityNoEd,
+                     moist, eps, flux_net_old, flux_net_midpt_old):
+    """
+    Computes the Jacobian matrix for the radiative layers.
+
+    Parameters
+    ----------
+    temp_old : array
+        Current temperature profile.
+    nstr : array
+        Convective zone indices.
+    nofczns : int
+        Number of convective zones.
+    n_total : int
+        Total number of radiative points.
+    rfaci, rfacv : float
+        IR and Visible flux addition fractions.
+    tidal : array
+        Tidal flux component.
+    Atmosphere, OpacityWEd, OpacityNoEd, ScatteringPhase, Disco, Opagrid, AdiabatBundle : namedtuples
+        Atmospheric and radiative information.
+    F0PI : array
+        Stellar spectrum.
+    compute_reflected, compute_thermal : bool
+        Flags for radiative transfer components.
+    do_holes : bool
+        Flag for patchy clouds.
+    fhole : float
+        Hole fraction.
+    hole_OpacityWEd, hole_OpacityNoEd : namedtuples
+        Clear sky opacities.
+    moist : bool
+        Flag for moist adiabat.
+    eps : float
+        Perturbation factor.
+    flux_net_old, flux_net_midpt_old : array
+        Current net fluxes.
+
+    Returns
+    -------
+    A : array
+        Jacobian matrix of size (nlevel, nlevel).
+    beta : array
+        temp_old after perturb/un-perturb of each radiative level (carries the same
+        floating point round-off as t_start, which uses it as the line search base).
+    """
+    nlevel = len(temp_old)
+    A = np.zeros(shape=(nlevel, nlevel))
+    beta = temp_old.copy()
+    n_top_r = nstr[0] - 1
+
+    no = n_top_r
+    flag_no = 0
+    if no < 0:
+        no_temporary = no
+        no = 0
+        flag_no = 1
+
+    for nz in range(0, 3 * nofczns, 3):
+        n_top = nstr[nz] + 1
+        if nz == 0: n_top -= 1
+        n_strt = nstr[nz + 1]
+
+        for jm in range(n_top, n_strt + 1):
+            del_t = max(eps * temp_old[jm], 3.0)
+            beta[jm] += del_t
+            
+            # Reconstruct profile
+            # (lapse rate evaluated on the unperturbed-convective beta vector, as in t_start)
+            temp = beta.copy()
+            temp = reconstruct_adiabat(temp, beta, Atmosphere.p_level, nstr, nofczns, AdiabatBundle, Atmosphere, moist, True)
+            
+            # Re-calculate fluxes (only IR is needed for Jacobian in the original code)
+            Atmosphere_perturbed = replace_temp(Atmosphere, temp)
+            if do_holes == True:
+                flux_results = get_fluxes(Atmosphere_perturbed, OpacityWEd, OpacityNoEd, ScatteringPhase,
+                            Disco, Opagrid, F0PI, False, compute_thermal, # False for reflected as in original
+                            do_holes=do_holes, fhole=fhole, hole_OpacityWEd=hole_OpacityWEd, hole_OpacityNoEd=hole_OpacityNoEd)
+            else:
+                flux_results = get_fluxes(Atmosphere_perturbed, OpacityWEd, OpacityNoEd, ScatteringPhase,
+                            Disco, Opagrid, F0PI, False, compute_thermal)
+
+            flux_net_ir_layer = flux_results[4]
+            flux_net_ir = flux_results[5]
+            
+            # Calculate Jacobian terms
+            nco = n_top_r
+            flag_nco = 0
+            if nco < 0:
+                nco_temporary = nco
+                nco = 0
+                flag_nco = 1
+
+            for nc in range(0, 3 * nofczns, 3):
+                n_top_c = nstr[nc] + 1
+                if nc == 0: n_top_c -= 1
+                n_strt_c = nstr[nc+1]
+                n_bot_c = nstr[nc+2] + 1
+
+                if n_top_c == n_top_r + 1:
+                    A[n_top_c - nco, jm - no] = (flux_net_ir[n_top_c] - flux_net_old[n_top_c]) / del_t
+                else:
+                    A[n_top_c - nco, jm - no] = (flux_net_ir_layer[n_top_c - 1] - flux_net_midpt_old[n_top_c - 1]) / del_t
+
+                for im in range(n_top_c, n_strt_c):
+                    A[im + 1 - nco, jm - no] = (flux_net_ir_layer[im] - flux_net_midpt_old[im]) / del_t
+
+                if flag_nco == 1:
+                    nco = nco_temporary
+                    flag_nco = 0
+                nco += n_bot_c - n_strt_c
+
+            # undo beta vector perturbation
+            beta[jm] = beta[jm] - del_t
+
+        if flag_no == 1:
+            no = no_temporary
+            flag_no = 0
+        no += (nstr[nz+2] + 1) - n_strt
+
+    return A, beta
+
+@jit(nopython=True, cache=True)
+def get_residuals_at_temp(temp, nstr, nofczns, rfaci, rfacv, tidal,
+                           Atmosphere, OpacityWEd, OpacityNoEd, ScatteringPhase, Disco, Opagrid, F0PI,
+                           compute_reflected, compute_thermal, do_holes, fhole, hole_OpacityWEd, hole_OpacityNoEd,
+                           flux_net_v_fixed, flux_net_v_layer_fixed):
+    """
+    Computes flux residuals for a given temperature profile.
+    """
+    Atmosphere = replace_temp(Atmosphere, temp)
+    if do_holes == True:
+        flux_results = get_fluxes(Atmosphere, OpacityWEd, OpacityNoEd, ScatteringPhase,
+                    Disco, Opagrid, F0PI, compute_reflected, compute_thermal,
+                    do_holes=do_holes, fhole=fhole, hole_OpacityWEd=hole_OpacityWEd, hole_OpacityNoEd=hole_OpacityNoEd)
+    else:
+        flux_results = get_fluxes(Atmosphere, OpacityWEd, OpacityNoEd, ScatteringPhase,
+                    Disco, Opagrid, F0PI, compute_reflected, compute_thermal)
+
+    if compute_reflected:
+        flux_net_v_layer = flux_results[0][0,0,:]
+        flux_net_v = flux_results[1][0,0,:]
+    else:
+        flux_net_v_layer = flux_net_v_layer_fixed
+        flux_net_v = flux_net_v_fixed
+        #also make sure that flux_results has what is needed so that this 
+        #doesnt get propogated as zero if it shouldnt be zero 
+        flux_results[0][0,0,:] = flux_net_v_layer_fixed
+        flux_results[1][0,0,:] = flux_net_v_fixed
+
+
+    flux_net_ir_layer = flux_results[4]
+    flux_net_ir = flux_results[5]
+
+    flux_net = rfaci * flux_net_ir + rfacv * flux_net_v + tidal
+    flux_net_midpt = rfaci * flux_net_ir_layer + rfacv * flux_net_v_layer + tidal
+
+    f_vec, n_total, sum_f2, sum_temp2, test = get_f_vec(nstr, nofczns, temp, flux_net, flux_net_midpt)
+    return f_vec, n_total, sum_f2, sum_temp2, test, flux_results
+
+@jit(nopython=True, cache=True)
+def record_newton_step(diagnostics, its, temp, flux_err, alam, dt_rel, n_clipped, capped, status):
+    """Writes row `its` of the Newton diagnostics table (columns in climate_log.NEWTON_COLUMNS)."""
+    diagnostics[its, 0] = its + 1
+    diagnostics[its, 1] = temp.min()
+    diagnostics[its, 2] = temp.max()
+    diagnostics[its, 3] = flux_err
+    diagnostics[its, 4] = alam
+    diagnostics[its, 5] = dt_rel
+    diagnostics[its, 6] = n_clipped
+    diagnostics[its, 7] = 1.0 if capped else 0.0
+    diagnostics[its, 8] = status
+
+@jit(nopython=True, cache=True)
+def newton_raphson_solver(temp, nstr, nofczns, convergence_criteria,
+                          rfaci, rfacv, tidal,
+                          Atmosphere, OpacityWEd, OpacityNoEd, ScatteringPhase, Disco, Opagrid, AdiabatBundle,
+                          F0PI, save_profile, all_profiles,
+                          fhole, hole_OpacityWEd, hole_OpacityNoEd,
+                          verbose, do_holes, moist, egp_stepmax,
+                          flux_net_v_fixed, flux_net_v_layer_fixed, diagnostics):
+    """
+    Newton-Raphson solver with line search for radiative-convective equilibrium.
+
+    Progress is not printed here (`verbose` is unused); instead one row per Newton step
+    is written to `diagnostics` (see climate_log.NEWTON_COLUMNS), which the caller reports.
+    """
+    nlevel = len(temp)
+    it_max, conv, x_max_mult = convergence_criteria.max_inner_iterations, convergence_criteria.inner_threshold, convergence_criteria.step_multiplier
+    tmin, tmax = Opagrid.tmin, Opagrid.tmax
+
+    eps = 1e-4
+    alf = 1.e-4
+    tolmin = 1.e-5
+    tolf = 5e-3
+    tolx = 5e-3
+    n_top_r = nstr[0] - 1
+    cldsave_count = 0
+    tidal_norm = abs(tidal[0]) if abs(tidal[0]) > 0 else 1.0
+    n_diag = diagnostics.shape[0]
+
+    # Flags for radiative transfer components
+    # Reflected is already pre-calculated in t_start and passed in as flux_net_v_fixed
+    compute_reflected = False
+    compute_thermal = True
+
+    # Initial flux residuals
+    f_vec, n_total, sum_f2, sum_temp2, test, flux_results = get_residuals_at_temp(temp, nstr, nofczns, rfaci, rfacv, tidal,
+                                                                                Atmosphere, OpacityWEd, OpacityNoEd, ScatteringPhase,
+                                                                                Disco, Opagrid, F0PI, compute_reflected, compute_thermal,
+                                                                                do_holes, fhole, hole_OpacityWEd, hole_OpacityNoEd,
+                                                                                flux_net_v_fixed, flux_net_v_layer_fixed)
+
+    step_max = 0.01
+    for its in range(it_max):
+        f = 0.5 * sum_f2
+        
+        # Test if we are already at a root
+        if abs(tidal[0]) > 0 and (test / abs(tidal[0])) < 0.01 * tolf:
+            if its < n_diag:
+                record_newton_step(diagnostics, its, temp, test / tidal_norm, 0.0, 0.0, 0, False, NEWTON_AT_ROOT)
+            dtdp = np.zeros(shape=(nlevel - 1))
+            for j in range(nlevel - 1):
+                dtdp[j] = (log(temp[j]) - log(temp[j + 1])) / (log(Atmosphere.p_level[j]) - log(Atmosphere.p_level[j + 1]))
+            flux_net_ir = flux_results[5]
+            flux_net_v = flux_results[1][0,0,:]
+            flux_plus_ir = flux_results[6]
+            return temp, dtdp, all_profiles, flux_net_ir, flux_net_v, flux_plus_ir[0, :]
+
+        # Determine step size limit
+        if egp_stepmax == True:
+            step_max_tolerance = 0.005
+            step_max = step_max_tolerance * max(sqrt(sum_temp2), n_total * 1.0)
+        else:
+            iteration_factor = max(0.01, (it_max - its) / it_max)
+            step_max *= max(sqrt(sum_temp2), n_total * 1.0) * iteration_factor
+
+        # Store old state
+        temp_old = temp.copy()
+        flux_net_ir_old = flux_results[5].copy()
+        flux_net_ir_layer_old = flux_results[4].copy()
+
+        # Compute Jacobian
+        A, beta_jac = compute_jacobian(temp_old, nstr, nofczns, n_total, rfaci, rfacv, tidal,
+                             Atmosphere, OpacityWEd, OpacityNoEd, ScatteringPhase, Disco, Opagrid, AdiabatBundle,
+                             F0PI, compute_reflected, compute_thermal, do_holes, fhole, hole_OpacityWEd, hole_OpacityNoEd,
+                             moist, eps, flux_net_ir_old, flux_net_ir_layer_old)
+
+        # Compute gradient and Newton direction
+        g = np.zeros(n_total)
+        p = np.zeros(n_total)
+        for i in range(n_total):
+            sum_g = 0.0
+            for j in range(n_total):
+                sum_g += A[j, i] * f_vec[j]
+            g[i] = sum_g
+            p[i] = -f_vec[i]
+        
+        f_old = f
+        A, p = mat_sol(A, nlevel, n_total, p)
+
+        # Line search routine
+        sum_p2 = 0.0
+        for i in range(2, n_total):
+            sum_p2 += p[i]**2
+        sum_p = sqrt(sum_p2)
+        
+        capped = sum_p > step_max
+        if capped:
+            for i in range(n_total):
+                p[i] *= step_max / sum_p
+
+        slope = 0.0
+        for i in range(n_total):
+            slope += g[i] * p[i]
+        
+        test_x = 0.0
+        for i in range(n_total):
+            tmp = abs(p[i]) / temp_old[i]
+            if tmp > test_x:
+                test_x = tmp
+        
+        if test_x > 0:
+            alamin = tolx / test_x
+        else:
+            alamin = 1e10 # very large alamin if no step is proposed
+        alam = 1.0
+        f2 = f
+        alam2 = 0.0
+        flag_converge = 0
+        check = False
+        stalled = False
+        got_nan = False
+        n_clipped = 0
+
+        while flag_converge == 0:
+            # Update radiative temperatures along direction p
+            beta = beta_jac.copy()
+            rad_temp = temp_old.copy()
+            ndo = n_top_r
+            flag_ndo = 0 
+            if ndo < 0:
+                ndo_temporary = ndo
+                ndo = 0
+                flag_ndo = 1
+            
+            for nd in range(0, 3 * nofczns, 3):
+                n_top_d = nstr[nd] + 1
+                if nd == 0: n_top_d -= 1
+                n_strt_d = nstr[nd + 1]
+                n_bot_d = nstr[nd + 2] + 1
+                
+                for j in range(n_top_d, n_strt_d + 1):
+                    rad_temp[j] = beta[j] + alam * p[j - ndo]
+                
+                if flag_ndo == 1:
+                    ndo = ndo_temporary
+                    flag_ndo = 0
+                ndo += n_bot_d - n_strt_d
+            
+            # Fill radiative levels and reconstruct convective zones, zone by zone
+            temp = reconstruct_adiabat(temp, rad_temp, Atmosphere.p_level, nstr, nofczns, AdiabatBundle, Atmosphere, moist, False)
+            
+            # Artificial damper
+            n_clipped = 0
+            for j1 in range(n_top_r + 1, nlevel):
+                if temp[j1] < tmin:
+                    temp[j1] = tmin + 0.1
+                    n_clipped += 1
+                elif temp[j1] > tmax:
+                    temp[j1] = tmax - 0.1
+                    n_clipped += 1
+            
+            # Recalculate residuals
+            f_vec, n_total, sum_f2, sum_temp2, test, flux_results = get_residuals_at_temp(temp, nstr, nofczns, rfaci, rfacv, tidal,
+                                                                                            Atmosphere, OpacityWEd, OpacityNoEd, ScatteringPhase,
+                                                                                            Disco, Opagrid, F0PI, False, compute_thermal,
+                                                                                            do_holes, fhole, hole_OpacityWEd, hole_OpacityNoEd,
+                                                                                            flux_net_v_fixed, flux_net_v_layer_fixed)
+            f = 0.5 * sum_f2
+
+            if alam < alamin:
+                check = True
+                stalled = True
+                flag_converge, check = check_convergence(f_vec, n_total, tolf, check, f, -p, tolmin, temp, temp_old, g, tolx)
+            elif f <= f_old + alf * alam * slope:
+                flag_converge, check = check_convergence(f_vec, n_total, tolf, check, f, -p, tolmin, temp, temp_old, g, tolx)
+            else:
+                if alam == 1.0:
+                    tmplam = -slope / (2 * (f - f_old - slope))
+                else:
+                    rhs_1 = f - f_old - alam * slope
+                    rhs_2 = f2 - f_old - alam2 * slope
+                    anr = ((rhs_1 / alam**2) - (rhs_2 / alam2**2)) / (alam - alam2)
+                    b = (-alam2 * rhs_1 / alam**2 + alam * rhs_2 / alam2**2) / (alam - alam2)
+                    if anr == 0:
+                        tmplam = -slope / (2.0 * b)
+                    else:
+                        disc = b * b - 3.0 * anr * slope
+                        if disc < 0.0: tmplam = 0.5 * alam
+                        elif b <= 0.0: tmplam = (-b + sqrt(disc)) / (3.0 * anr)
+                        else: tmplam = -slope / (b + sqrt(disc))
+                    if tmplam > 0.5 * alam: tmplam = 0.5 * alam
+
+            if flag_converge != 2 and flag_converge != 1:
+                alam2 = alam
+                f2 = f
+                alam = max(tmplam, 0.1 * alam)
+
+            if np.isnan(np.sum(temp)):
+                flag_converge = 1
+                temp = temp_old.copy() + 0.5
+                got_nan = True
+
+        if its < n_diag:
+            dt_rel = 0.0
+            for j in range(nlevel):
+                tmp = abs(temp[j] - temp_old[j]) / temp_old[j]
+                if tmp > dt_rel:
+                    dt_rel = tmp
+            if got_nan:
+                status = NEWTON_NAN
+            elif flag_converge == 2 and stalled:
+                status = NEWTON_STALLED
+            elif flag_converge == 2:
+                status = NEWTON_CONVERGED
+            else:
+                status = NEWTON_CONTINUE
+            record_newton_step(diagnostics, its, temp, test / tidal_norm, alam, dt_rel, n_clipped, capped, status)
+
+        if save_profile == 1:
+            all_profiles = np.append(all_profiles, temp_old)
+            cldsave_count += 1
+        
+        if flag_converge == 2:
+            dtdp = np.zeros(shape=(nlevel - 1))
+            for j in range(nlevel - 1):
+                dtdp[j] = (log(temp[j]) - log(temp[j + 1])) / (log(Atmosphere.p_level[j]) - log(Atmosphere.p_level[j + 1]))
+            flux_net_ir = flux_results[5]
+            flux_net_v = flux_net_v_fixed
+            flux_plus_ir = flux_results[6]
+            return temp, dtdp, all_profiles, flux_net_ir, flux_net_v, flux_plus_ir[0, :]
+
+    dtdp = np.zeros(shape=(nlevel - 1))
+    for j in range(nlevel - 1):
+        dtdp[j] = (log(temp[j]) - log(temp[j + 1])) / (log(Atmosphere.p_level[j]) - log(Atmosphere.p_level[j + 1]))
+    flux_net_ir_layer = flux_results[4]
+    flux_net_v = flux_net_v_fixed
+    flux_plus_ir = flux_results[6]
+    return temp, dtdp, all_profiles, flux_net_ir_layer, flux_net_v, flux_plus_ir[0, :]
+
+@jit(nopython=True, cache=True)
+def t_start_legacy(nofczns,nstr,convergence_criteria,# 
             rfaci, rfacv, tidal,
             Atmosphere, OpacityWEd, OpacityNoEd,ScatteringPhase, Disco,Opagrid, AdiabatBundle,
             F0PI,
@@ -1558,6 +2126,100 @@ def t_start(nofczns,nstr,convergence_criteria,#
     return temp, dtdp , all_profiles , flux_net_ir_layer,flux_net_v, flux_plus_ir[0,:]
 
 @jit(nopython=True, cache=True)
+def t_start(nofczns, nstr, convergence_criteria,
+            rfaci, rfacv, tidal,
+            Atmosphere, OpacityWEd, OpacityNoEd, ScatteringPhase, Disco, Opagrid, AdiabatBundle,
+            F0PI,
+            save_profile, all_profiles,
+            fhole=None, hole_OpacityWEd=None, hole_OpacityNoEd=None,
+            verbose=1, do_holes=None,
+            moist=False, egp_stepmax=False, solver='newton_raphson', diagnostics=None):
+    """
+    Module to iterate on the level TP profile to make the Net Flux as close to 0.
+    Opacities/chemistry are not updated while iterating in this module.
+
+    Parameters
+    ----------
+    nofczns : int
+        # of convective zones
+    nstr : array
+        NSTR vector describes state of the atmosphere.
+    convergence_criteria : namedtuple
+        Defines convergence criteria.
+    rfaci : float
+        IR flux addition fraction.
+    rfacv : float
+        Visible flux addition fraction.
+    tidal : ndarray
+        effectively sigmaTeff^4.
+    Atmosphere : namedtuple
+        PT profile, chemistry, etc.
+    OpacityWEd, OpacityNoEd, ScatteringPhase, Disco, Opagrid, AdiabatBundle : namedtuples
+        Radiative and atmospheric data.
+    F0PI : ndarray
+        Stellar spectrum.
+    save_profile : bool
+        If True, save all intermediate profiles.
+    all_profiles : ndarray
+        All saved profiles.
+    fhole, hole_OpacityWEd, hole_OpacityNoEd : optional
+        Hole fraction and clear sky opacities.
+    verbose : int
+        Verbosity level.
+    do_holes : bool
+        If True, use patchy cloud model.
+    moist : bool
+        If True, use moist adiabat.
+    egp_stepmax : bool
+        If True, use unbounded stepmax.
+    solver : str
+        The non-linear solver to use (default: 'newton_raphson').
+    diagnostics : ndarray, optional
+        Table of shape (max_inner_iterations, climate_log.N_NEWTON_COLUMNS), made with
+        climate_log.new_newton_diagnostics, that the solver fills with one row per Newton
+        step (see climate_log.NEWTON_COLUMNS). Used to report progress.
+
+    Returns
+    -------
+    temp, dtdp, all_profiles, flux_net_ir, flux_net_v, flux_plus_ir_attop
+    """
+    # Pre-calculate visible fluxes (reuse throughout the solver)
+    if rfacv == 0:
+        compute_reflected = False
+    else:
+        compute_reflected = True
+    compute_thermal = True
+
+    if do_holes == True:
+        flux_results_full = get_fluxes(Atmosphere, OpacityWEd, OpacityNoEd, ScatteringPhase,
+                                      Disco, Opagrid, F0PI, compute_reflected, compute_thermal,
+                                      do_holes=do_holes, fhole=fhole, hole_OpacityWEd=hole_OpacityWEd, hole_OpacityNoEd=hole_OpacityNoEd)
+    else:
+        flux_results_full = get_fluxes(Atmosphere, OpacityWEd, OpacityNoEd, ScatteringPhase,
+                                      Disco, Opagrid, F0PI, compute_reflected, compute_thermal)
+
+    # extract visible fluxes
+    flux_net_v_layer_fixed = flux_results_full[0][0,0,:]
+    flux_net_v_fixed = flux_results_full[1][0,0,:]
+
+    if diagnostics is None:
+        diag = np.full((max(convergence_criteria.max_inner_iterations, 1), N_NEWTON_COLUMNS), np.nan)
+    else:
+        diag = diagnostics
+
+    if solver == 'newton_raphson':
+        return newton_raphson_solver(Atmosphere.t_level, nstr, nofczns, convergence_criteria,
+                                     rfaci, rfacv, tidal,
+                                     Atmosphere, OpacityWEd, OpacityNoEd, ScatteringPhase, Disco, Opagrid, AdiabatBundle,
+                                     F0PI, save_profile, all_profiles,
+                                     fhole, hole_OpacityWEd, hole_OpacityNoEd,
+                                     verbose, do_holes, moist, egp_stepmax,
+                                     flux_net_v_fixed, flux_net_v_layer_fixed, diag)
+    else:
+        raise ValueError("Unknown solver specified in t_start")
+
+
+@jit(nopython=True, cache=True)
 def check_convergence(f_vec, n_total, tolf, check, f, dflux, tolmin, temp, temp_old, g , tolx):
     """
     
@@ -1890,7 +2552,7 @@ def get_fluxes(Atmosphere, OpacityWEd, OpacityNoEd,ScatteringPhase,
             _,out_therm_fluxes = get_thermal_1d(nlevel, wno,nwno,ng,nt,temperature,
                                             DTAU_OG[:,:,ig], W0_no_raman[:,:,ig], COSB_OG[:,:,ig], 
                                             pressure,ubar1,
-                                            surf_reflect, hard_surface, dwni, calc_type=1)
+                                            surf_reflect, hard_surface, dwni, integrated_energy=True, get_lvl_flux=True)
 
             flux_minus_all_i, flux_plus_all_i, flux_minus_midpt_all_i, flux_plus_midpt_all_i = out_therm_fluxes
 
@@ -1899,7 +2561,7 @@ def get_fluxes(Atmosphere, OpacityWEd, OpacityNoEd,ScatteringPhase,
                 _,out_therm_fluxes_clear = get_thermal_1d(nlevel, wno,nwno,ng,nt,temperature,
                                             DTAU_OG_clear[:,:,ig], W0_no_raman_clear[:,:,ig], COSB_OG_clear[:,:,ig], 
                                             pressure,ubar1,
-                                            surf_reflect, hard_surface, dwni, calc_type=1)
+                                            surf_reflect, hard_surface, dwni, integrated_energy=True, get_lvl_flux=True)
                 
                 flux_minus_all_i_clear, flux_plus_all_i_clear, flux_minus_midpt_all_i_clear, flux_plus_midpt_all_i_clear= out_therm_fluxes_clear
                 
@@ -2650,9 +3312,14 @@ def find_strat(bundle, nofczns,nstr,
     iend = 0 #?
     final = False
 
+    reporter = climate_reporter(bundle, verbose)
+    reporter.stage("Find the radiative-convective boundary",
+                   "Each zone is grown or shrunk one level at a time until the radiative layers next to it "
+                   "are stable (dlnT/dlnP < 0.98 x adiabat); the profile is relaxed after every move.")
+
     #call bundle for moist adiabat option (moved out of if statement for numba issue)
     bundle.add_pt( temp, pressure)
-    bundle.premix_atmosphere(opacityclass,verbose=verbose)
+    bundle.premix_atmosphere(opacityclass,verbose=reporter.debug)
     Atmosphere = calculate_atm(bundle,opacityclass,only_atmosphere=True)
     dtdp = Atmosphere.dtdp
 
@@ -2662,12 +3329,13 @@ def find_strat(bundle, nofczns,nstr,
         ratio = dtdp[nstr[1]-1]/grad_x[nstr[1]-1]
 
         if ratio > 1.8 :
-            if verbose: print("Move up two levels")
             ngrow = 2
             nstr = growup( 1, nstr , ngrow)
         else :
             ngrow = 1
             nstr = growup( 1, nstr , ngrow)
+        reporter.convection(f"zone top moved up {ngrow} level(s): the layer above it was {ratio:.2f} x adiabatic",
+                            nstr, nofczns)
         
         if nstr[1] < 5 :
             raise ValueError( "Convection zone grew to Top of atmosphere, Need to Stop")
@@ -2704,17 +3372,14 @@ def find_strat(bundle, nofczns,nstr,
         flag_final_convergence = 1
 
     if flag_final_convergence  == 0:
-        if verbose: print(" convection zone status")
-        if verbose: print(nstr[0],nstr[1],nstr[2],nstr[3],nstr[4],nstr[5])
-        if verbose: print(nofczns)
-
         nofczns = 2 #keeping this hardcoded here to easily transition to future 3 zone calculation
         nstr[4]= nstr[1]
         nstr[5]= nstr[2]
         nstr[1]= i_max
         nstr[2] = i_max
         nstr[3] = i_max #+ 1 #JM: Should be i_max + 1 according to EGP, but runs into ValueError when used
-        if verbose: print(nstr)
+        reporter.convection(f"superadiabatic layer at level {i_max} ({dt_max/grad_x[i_max]+1:.2f} x adiabatic) "
+                            "above the deep zone: adding a second convective zone there", nstr, nofczns)
         if nstr[3] >= nstr[4] :
             #print(nstr[0],nstr[1],nstr[2],nstr[3],nstr[4],nstr[5])
             #print(nofczns)
@@ -2735,7 +3400,6 @@ def find_strat(bundle, nofczns,nstr,
 
         i_change = 1
         while i_change == 1 :
-            if verbose: print("Grow Phase : Upper Zone")
             i_change = 0
 
             d1 = dtdp[nstr[1]-1]
@@ -2748,19 +3412,22 @@ def find_strat(bundle, nofczns,nstr,
                 if (((d1-c1)>= (d2-c2)) or (nofczns == 1)) :
                     ngrow = 1
                     nstr = growup( 1, nstr , ngrow)
+                    message = "upper zone top moved up 1 level"
 
                     if nstr[1] < 3 :
                         raise ValueError( "Convection zone grew to Top of atmosphere, Need to Stop")
                 else :
                     ngrow = 1
                     nstr = growdown( 1, nstr , ngrow)
+                    message = "upper zone bottom moved down 1 level"
 
                     if nstr[2] == nstr[4]: # one conv zone
                         nofczns =1
                         nstr[2] = nstr[5]
                         nstr[3] = 0
                         i_change = 1
-                if verbose: print(nstr)
+                        message += ", merging the two zones"
+                reporter.convection(message, nstr, nofczns)
 
                 profile_flag, pressure, temp, dtdp,CloudParameters,cld_out,flux_net_ir_layer,flux_net_v_layer, flux_plus_ir_attop,  all_profiles,all_opd ,all_kzz= profile(bundle,
                                 nofczns, nstr, temp, pressure, 
@@ -2785,12 +3452,14 @@ def find_strat(bundle, nofczns,nstr,
                 ngrow = 1
                 nstr = growup( 2, nstr , ngrow)
                 #Now check to see if two zones have merged and stop further searching if so.
+                message = "lower zone top moved up 1 level"
                 if nstr[2] == nstr[4] :
                     nofczns = 1
                     nstr[2] = nstr[5]
                     nstr[3] = 0
                     i_change =1
-                if verbose: print(nstr)
+                    message += ", merging the two zones"
+                reporter.convection(message, nstr, nofczns)
                   
                 profile_flag,pressure, temp, dtdp, CloudParameters,cld_out,flux_net_ir_layer, flux_net_v_layer, flux_plus_ir_attop,all_profiles, all_opd,all_kzz = profile(bundle,
                                 nofczns, nstr, temp, pressure, 
@@ -2816,7 +3485,8 @@ def find_strat(bundle, nofczns,nstr,
     ip2 = -10
     convergence_criteria=convergence_criteriaT(max_inner_iterations_strat,max_outer_iterations_strat,inner_threshold_strat,outer_threshold_strat,step_multiplier)
     final = True
-    if verbose: print("final",nstr)
+    reporter.stage("Final relaxation with tight tolerance",
+                   "Convective zones are now fixed; the profile, chemistry and opacities are iterated to a strict tolerance.")
 
     profile_flag,pressure, temp, dtdp, CloudParameters,cld_out,flux_net_ir_layer,flux_net_v_layer, flux_plus_ir_attop,  all_profiles,all_opd,all_kzz = profile(bundle,
                 nofczns, nstr, temp, pressure, 
@@ -2841,11 +3511,6 @@ def find_strat(bundle, nofczns,nstr,
     #    else :
     #        raise ValueError("Some problem here with goto 125")
         
-    if profile_flag == 0:
-        if verbose: print("ENDING WITHOUT CONVERGING")
-    elif profile_flag == 1:
-        if verbose: print("YAY ! ENDING WITH CONVERGENCE")
-
     chem = bundle.inputs['atmosphere']['profile']
     #right now this bundle does not have the up to date chemistry
     # TO DO : add chemistry and also condense last three "all" variables into one tuple
@@ -3011,6 +3676,10 @@ def profile(bundle, nofczns, nstr, temp, pressure,
     all_kzz : array, optional
         Array of all kzz profiles. Default is an empty array.
     """
+    reporter = climate_reporter(bundle, verbose)
+    # the chemistry, kzz and cloud updates only print their own messages in debug mode (verbose=2)
+    verbose = reporter.debug
+
     #under what circumstances to we compute quench levels 
     full_kinetis ='photochem' in str(bundle.inputs['approx']['chem_method'])
     do_quench_appox = diseq and (not full_kinetis)
@@ -3037,9 +3706,10 @@ def profile(bundle, nofczns, nstr, temp, pressure,
         nimbus_kwargs = {key.replace('nimbus_',''):getattr(CloudParameters,key) for key in CloudParameters._fields if 'nimbus' in key}
         do_holes = hole_kwargs.get('do_holes', False);fhole=hole_kwargs.get('fhole', None)
         #cld_species = CloudParameters.virga_condensates #neb commenting out not used 
-    else: 
-        #cld_species=[] ; #neb commenting out not used 
-        do_holes = False; fhole=None
+    else:
+        #cld_species=[] ; #neb commenting out not used
+        #a fixed cloud (added with clouds() before climate()) can still be patchy
+        do_holes = bundle.inputs['clouds'].get('do_holes',False); fhole=bundle.inputs['clouds'].get('fhole',None)
         
 
     min_temp = np.min(temp)
@@ -3098,7 +3768,7 @@ def profile(bundle, nofczns, nstr, temp, pressure,
     OpacityWEd, OpacityNoEd, ScatteringPhase, Disco, Atmosphere , holes =  calculate_atm(bundle, opacityclass)
     #was there hole information returned? 
     #i am conpressing this for readability as these things are usually None, unless the user sets it 
-    OpacityWEd_clear=holes[0]; OpacityNoEd_clear=holes[0]
+    OpacityWEd_clear=holes[0]; OpacityNoEd_clear=holes[1]
 
     ### 2) IF: UPDATE KZZ 
     if do_kzz_calc:
@@ -3107,8 +3777,9 @@ def profile(bundle, nofczns, nstr, temp, pressure,
                OpacityWEd=OpacityWEd, OpacityNoEd=OpacityNoEd,ScatteringPhase=ScatteringPhase,Disco=Disco,Opagrid=Opagrid, F0PI=F0PI,
                OpacityWEd_clear=OpacityWEd_clear,OpacityNoEd_clear=OpacityNoEd_clear,
                #kwargs for get_kzz function
-               moist=moist, do_holes=do_holes, fhole=fhole)
+               moist=moist, do_holes=do_holes, fhole=fhole, verbose=verbose)
         bundle.inputs['atmosphere']['kzz']['sc_kzz']=kz #bookeeping current kz 
+        bundle.inputs['atmosphere']['kzz']['latest_kzz']=kz #most recent kz, returned with the converged profile
 
         if save_kzz: all_kzz = np.append(all_kzz,kz)
         #are clouds turned on such that we need the sc kzz for virga? 
@@ -3152,7 +3823,10 @@ def profile(bundle, nofczns, nstr, temp, pressure,
     #            verbose, moist , egp_stepmax ],file)
 
     ## begin bigger loop which gets opacities
+    reporter.profile_start(convergence_criteria, nstr, nofczns)
     for iii in range(max_outer_iterations):
+        # one row per Newton step, for the progress report (a few floats; filled even when nobody is reporting)
+        newton_diagnostics = new_newton_diagnostics(convergence_criteria.max_inner_iterations)
 
         if do_holes == True:
             temp, dtdp, all_profiles,  flux_net_ir_layer,flux_net_v_layer, flux_plus_ir_attop = t_start(
@@ -3161,14 +3835,16 @@ def profile(bundle, nofczns, nstr, temp, pressure,
                 F0PI,
                 save_profile, all_profiles, 
                 verbose=verbose, moist = moist, egp_stepmax = egp_stepmax, 
-                do_holes=do_holes, fhole=fhole, hole_OpacityWEd=OpacityWEd_clear,hole_OpacityNoEd=OpacityNoEd_clear)
+                do_holes=do_holes, fhole=fhole, hole_OpacityWEd=OpacityWEd_clear,hole_OpacityNoEd=OpacityNoEd_clear,
+                diagnostics=newton_diagnostics)
         else:
             temp, dtdp, all_profiles,  flux_net_ir_layer,flux_net_v_layer, flux_plus_ir_attop = t_start(
                     nofczns,nstr,convergence_criteria, rfaci, rfacv, tidal,
                     Atmosphere, OpacityWEd, OpacityNoEd,ScatteringPhase, Disco,Opagrid, AdiabatBundle,
                     F0PI,
                     save_profile, all_profiles, 
-                    verbose=verbose, moist = moist, egp_stepmax = egp_stepmax)
+                    verbose=verbose, moist = moist, egp_stepmax = egp_stepmax,
+                    diagnostics=newton_diagnostics)
 
         # Optional under-relaxation of the temperature update. The coupled
         # temperature <-> photochem fixed-point iteration in a diseq climate
@@ -3198,7 +3874,8 @@ def profile(bundle, nofczns, nstr, temp, pressure,
                 #OpacityWEd_clear=OpacityWEd_clear,OpacityNoEd_clear=OpacityNoEd_clear,
                 flux_net_ir_layer=flux_net_ir_layer,flux_plus_ir_attop=flux_plus_ir_attop,
                 #kwargs for get_kzz function
-                moist=moist, do_holes=do_holes,fhole=fhole)
+                moist=moist, do_holes=do_holes,fhole=fhole, verbose=verbose)
+            bundle.inputs['atmosphere']['kzz']['latest_kzz']=kz #most recent kz, returned with the converged profile
             if save_kzz: all_kzz = np.append(all_kzz,kz)
             #are clouds turned on such that we need the sc kzz for virga? 
             if sc_kzz_and_clouds: 
@@ -3234,7 +3911,7 @@ def profile(bundle, nofczns, nstr, temp, pressure,
         refresh_needed = full_kinetis or do_quench_appox or cloudy
         if refresh_needed:
             OpacityWEd, OpacityNoEd, ScatteringPhase, Disco, Atmosphere,hole=calculate_atm(bundle, opacityclass )
-            OpacityWEd_clear=hole[0]; OpacityNoEd_clear=hole[0]
+            OpacityWEd_clear=hole[0]; OpacityNoEd_clear=hole[1]
         
         # 6) PREP RETURNS! 
         # TO DO : add chemistry and also condense last three "all" variables into one tuple
@@ -3252,9 +3929,13 @@ def profile(bundle, nofczns, nstr, temp, pressure,
         temp_old= np.copy(temp)
         
         ert = ert/(float(len(temp))*scalt)
-        
-        if ((iii > 0) & (ert < outer_threshold) & (taudif < taudif_tol)) :
-            if verbose: print("Profile converged before max_outer_iterations")
+
+        converged = (iii > 0) and (ert < outer_threshold) and (taudif < taudif_tol)
+        reporter.iteration(iii, temp, ert, newton_diagnostics, nstr, nofczns, converged=converged,
+                           taudif=taudif if cloudy else None, taudif_tol=taudif_tol)
+
+        if converged:
+            reporter.profile_end(True, iii + 1)
             conv_flag = 1
             #update convergence flag!! 
             RETURNS[0] = conv_flag
@@ -3266,12 +3947,6 @@ def profile(bundle, nofczns, nstr, temp, pressure,
                 convergence_criteria=convergence_criteria._replace(max_outer_iterations=3)     
             
             return RETURNS
-        
-        if verbose: print("Big iteration is ",min(temp), iii)
-    
-    if conv_flag == 0:
-        if verbose: print("Not converged")
-    else :
-        if verbose: print("Profile converged after max_outer_iterations hit")
-    
+
+    reporter.profile_end(False, max_outer_iterations)
     return RETURNS

@@ -23,9 +23,10 @@ opacity_kwargs = {} # any other inputs you want to give to justodit.opannection(
 virga_mieff = '_default_/virga/' # any other inputs you want to give to justodit.opannection()
 
 [object]
+# give either gravity, or mass and radius (gravity is then computed from them); value='' leaves one blank
 radius    = {value=1.2, unit='Rjup'}
 mass      = {value=1.2, unit='Mjup'}
-gravity   = {value=1e5, unit='cm/s**2'}
+gravity   = {value='', unit='cm/s**2'}
 distance  = {value=8.3,  unit='parsec'}
 RV       =  {value=0.0, unit='km/s'}
 vrot     =  {value=0.0, unit='km/s'}
@@ -39,18 +40,24 @@ radius= {value=1.0, unit='Rsun'}
 semi_major= {value=200.0, unit='AU'}
 type='grid' #'grid' or 'userfile'
 type_options=['grid', 'userfile']
+heterogeneity=false # true: unocculted spots/faculae change the transit depth (TLSE, Rackham+2018). transit_depth and type='grid' only, see [star.tlse]
 
 [star.grid]
 logg  = 4.0
 teff  = 5400.0
 feh   = 0.0
-database  ='ck04models'# options: phoenix, ck04models, or other pysynphot databases
-database_options=['ck04models', 'phoenix']
+database  ='phoenix'# options: phoenix, ck04models, or other pysynphot databases
+database_options=['phoenix', 'ck04models']
 
 [star.userfile]
 filename = '' # simple two column format no header column1=wavelength, column2=flux
 w_unit = '' 
 f_unit = '' 
+
+[star.tlse] # only used if star.heterogeneity=true. fhet=0 (or thet=tphot) means no heterogeneity
+fhet  = 0.0    # fraction of the visible stellar disk covered by the heterogeneity (0-1)
+thet  = 5400.0 # K, temperature of the heterogeneity: below tphot for spots, above for faculae
+tphot = 5400.0 # K, temperature of the photosphere (usually star.grid.teff). logg, feh and database come from [star.grid]
 
 [temperature]
 profile = 'isothermal' 
@@ -70,7 +77,7 @@ spacing = 'log'
 [temperature.isothermal]
 T = 500
 
-[temperature.zj24]
+[temperature.zj23]
 pressures=[1e3, 1e1, 1e0, 1e-1, 1e-2, 1e-4] # bar 
 Tbottom=2000.0 # K 
 dTs = [0.2857, 0.25, 0.0, 0.25, 0.2, 0.12]
@@ -107,9 +114,17 @@ logg1=-1.0
 logKir=-1.5
 alpha=0.5
 
-[temperature.sonora_bobcat]
-sonora_path='_default_/sonora_grids/bobcat'
+[temperature.sonora]
+# Sonora grid model nearest to these parameters (gravity comes from [object]). Download grids with picaso-data.
+sonora_path='_default_/sonora_grids' # folder with one subfolder per grid, or the folder of one grid
+grid='bobcat'
+grid_options=['bobcat', 'diamondback', 'elfowl', 'flameskimmer']
 teff=1000.0
+log_mh=0.0 # diamondback, elfowl, flameskimmer
+cto_relative=1.0 # relative to solar=0.458 (diamondback, elfowl, flameskimmer)
+logkzz='' # elfowl, flameskimmer. blank: chemical equilibrium (flameskimmer)
+fsed='' # diamondback. blank: cloud-free
+chem='' # blank: 'low' for bobcat, 'model' (the grid's own abundances) for the others. Or 'grid'
 
 [temperature.xarray_grid]
 model_dir='/Users/nbatalh1/Documents/data/models/wasp-17-v1'
@@ -172,6 +187,9 @@ log_mh=0.0
 [chemistry.chemeq_on_the_fly]
 cto_absolute=0.55
 log_mh=0.0
+
+[chemistry.sonora]
+# uses the abundances of the Sonora model from temperature.profile='sonora' (diamondback, elfowl, flameskimmer)
 
 [chemistry.userfile]
 filename='_default_/base_cases/HJ.pt'
@@ -272,6 +290,11 @@ log=false
 #uniform_kwargs={min=0, max=100}
 #log=false
 
+#[retrieval.star.tlse.fhet] # stellar heterogeneity (needs star.heterogeneity=true); also star.tlse.thet, star.tlse.tphot
+#prior="uniform"
+#uniform_kwargs={min=0.0, max=0.5}
+#log=false
+
 [retrieval.chemistry.free.H2O.vmr_switch]
 prior='uniform'
 uniform_kwargs={min=-12.0, max=0.0}
@@ -319,9 +342,13 @@ log=false
 unit="um"
 
 [retrieval.sampler]
-code='dynesty'#options: ultranest, emcee, pymultinest, dynesty
-code_options=['dynesty','ultranest']#should eventually be ultranest, emcee, pymultinest, dynesty
+code='dynesty'#options currently registered: dynesty, ultranest, nautilus
+code_options=['dynesty','ultranest','nautilus']
 sampler_kwargs={live_points = 700}#currently for NestedSampler in dynesty
 resume=false
 run_kwargs={}#currently for run_nested in dynesty
+
+# Nautilus example (replace sampler_kwargs and run_kwargs above):
+# sampler_kwargs={n_live=2000, n_networks=4, seed=1234}
+# run_kwargs={f_live=0.01, n_eff=10000, verbose=true}
 
