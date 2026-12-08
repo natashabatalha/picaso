@@ -49,8 +49,6 @@ import warnings
 warnings.filterwarnings('ignore')
 import astropy.units as u
 import numpy as np
-import matplotlib.pyplot as plt
-# #%matplotlib inline
 from astropy import constants as const
 from astropy import units as u
 import sys
@@ -136,6 +134,7 @@ out = cl_run.climate(opacity_ck, save_all_profiles = True, with_spec=True,
 # For the case we chose to do a self-consistent kzz instead of a low, constant kzz. We also use the resort-rebin chemistry method compared to the pre-weighted CK tables. For more information about the difference between these, you can look at the [chemistry notebook](https://natashabatalha.github.io/picaso/tutorials.html#chemistry)
 
 # %%
-plt.ylim(200,1.7e-4)
-plt.semilogy(out['temperature'],out['pressure'],"r", label='Resort-Rebin, Chemical Disequilibrium, Self Consistent Kzz')
-plt.semilogy(temp_guess,pressure,color="k",linestyle="--", label='Pre-weighted CK, Chemical Equilibrium')
+jpi.pt([out, {'pressure': pressure, 'temperature': temp_guess}],
+       legend=['Resort-Rebin, Chemical Disequilibrium, Self Consistent Kzz', 'Pre-weighted CK, Chemical Equilibrium'],
+       colors=['red', 'black'], line_dash=['solid', 'dashed'], backend='plotly',
+       y_range=[200, 1.7e-4], width=700, height=500)

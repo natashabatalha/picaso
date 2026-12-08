@@ -372,13 +372,15 @@ def mixing_ratio(full_output,limit=50,ng=None,nt=None, plot_type='bokeh',
     return Analyzer(full_output, backend=backend).mixing_ratio(limit=limit, ng=ng, nt=nt,
                                                                molecules=molecules, **kwargs)
     
-def pt(full_output,ng=None, nt=None, backend='bokeh', legend=None, colors=Colorblind8, **kwargs):
+def pt(full_output,ng=None, nt=None, backend='bokeh', legend=None, colors=Colorblind8, line_dash=None, **kwargs):
     """Returns plot of pressure temperature profile
 
     Parameters
     ----------
     full_output : class, dict or list
-        picaso.atmsetup.ATMSETUP (full output of spectrum), or the output of climate().
+        picaso.atmsetup.ATMSETUP (full output of spectrum), the output of climate(), or
+        any dict or pandas.DataFrame with 'pressure' (bars) and 'temperature' (K) keys
+        (e.g. a Sonora profile, a published benchmark or a condensation curve).
         A list of these plots several profiles together, e.g. to compare climate models.
     backend : str
         Options are "bokeh" (default), "matplotlib" or "plotly"
@@ -386,10 +388,14 @@ def pt(full_output,ng=None, nt=None, backend='bokeh', legend=None, colors=Colorb
         (Optional) Legend for each profile when plotting several
     colors : list of str
         (Optional) Colors for each profile
+    line_dash : list of str
+        (Optional) Line style for each profile: 'solid' (default), 'dashed' or 'dotted'.
+        Useful to draw reference profiles dashed.
     **kwargs : dict
         Any key word argument for bokeh.figure()
     """
-    return Analyzer(full_output, backend=backend).pt(ng=ng, nt=nt, legend=legend, colors=colors, **kwargs)
+    return Analyzer(full_output, backend=backend).pt(ng=ng, nt=nt, legend=legend, colors=colors,
+                                                     line_dash=line_dash, **kwargs)
 
 def spectrum(xarray, yarray,legend=None,wno_to_micron=True, palette = Colorblind8,muted_alpha=0.2,
     backend='bokeh', **kwargs):
@@ -1914,14 +1920,14 @@ class Analyzer:
 
         return fig
 
-    def pt(self, ng=None, nt=None, backend=None, legend=None, colors=Colorblind8, **kwargs):
+    def pt(self, ng=None, nt=None, backend=None, legend=None, colors=Colorblind8, line_dash=None, **kwargs):
         """Returns plot of pressure temperature profile(s). See ``justplotit.pt``"""
         backend = self._backend(backend)
         outputs = self.full_output if isinstance(self.full_output, list) else [self.full_output]
         profiles = []
         for out in outputs:
-            if isinstance(out, dict) and ('temperature' in out) and ('pressure' in out):
-                #output of climate(): levels
+            if isinstance(out, (dict, pd.DataFrame)) and ('temperature' in out) and ('pressure' in out):
+                #output of climate() (levels), or any user supplied P-T profile
                 profiles += [(np.array(out['pressure']), np.array(out['temperature']))]
             else:
                 if isinstance(out, dict) and ('full_output' in out): out = out['full_output']
@@ -1931,6 +1937,15 @@ class Analyzer:
                     profiles += [(out['layer']['pressure'][:,ng,nt], out['layer']['temperature'][:,ng,nt])]
         if isinstance(legend, str): legend = [legend]
         if isinstance(legend, type(None)): legend = [None]*len(profiles)
+        if isinstance(line_dash, str): line_dash = [line_dash]*len(profiles)
+        if isinstance(line_dash, type(None)): line_dash = ['solid']*len(profiles)
+        dash_names = {'bokeh': {'solid':'solid', 'dashed':'dashed', 'dotted':'dotted'},
+                      'matplotlib': {'solid':'-', 'dashed':'--', 'dotted':':'},
+                      'plotly': {'solid':'solid', 'dashed':'dash', 'dotted':'dot'}}
+        for d in line_dash:
+            if d not in dash_names['bokeh']:
+                raise ValueError(f"line_dash must be 'solid', 'dashed' or 'dotted', not {d!r}")
+        dashes = [dash_names[backend][d] for d in line_dash]
         pmax = np.max([np.max(p) for p, t in profiles]); pmin = np.min([np.min(p) for p, t in profiles])
 
         kwargs = _bokeh_size(kwargs, 400, 300)
@@ -1942,26 +1957,27 @@ class Analyzer:
 
         if backend == 'bokeh':
             fig = figure(**kwargs)
-            for i, ((pressure, temperature), lab) in enumerate(zip(profiles, legend)):
-                line_kwargs = dict(line_width=3, color=colors[np.mod(i, len(colors))])
+            for i, ((pressure, temperature), lab, dash) in enumerate(zip(profiles, legend, dashes)):
+                line_kwargs = dict(line_width=3, color=colors[np.mod(i, len(colors))], line_dash=dash)
                 if lab is not None: line_kwargs['legend_label'] = lab
                 fig.line(temperature,pressure,**line_kwargs)
             plot_format(fig)
 
         elif backend == 'matplotlib':
             fig, ax = plt.subplots(figsize=(kwargs['width']/100, kwargs['height']/100))
-            for i, ((pressure, temperature), lab) in enumerate(zip(profiles, legend)):
-                ax.plot(temperature, pressure, linewidth=3, color=colors[np.mod(i, len(colors))], label=lab)
+            for i, ((pressure, temperature), lab, dash) in enumerate(zip(profiles, legend, dashes)):
+                ax.plot(temperature, pressure, linewidth=3, color=colors[np.mod(i, len(colors))], label=lab,
+                        linestyle=dash)
             _mpl_format(ax, kwargs)
             if any(lab is not None for lab in legend): ax.legend()
 
         elif backend == 'plotly':
             go, _ = _plotly()
             fig = go.Figure()
-            for i, ((pressure, temperature), lab) in enumerate(zip(profiles, legend)):
+            for i, ((pressure, temperature), lab, dash) in enumerate(zip(profiles, legend, dashes)):
                 fig.add_trace(go.Scatter(x=temperature, y=pressure, mode='lines', name=lab,
                                          showlegend=lab is not None,
-                                         line=dict(width=3, color=colors[np.mod(i, len(colors))])))
+                                         line=dict(width=3, color=colors[np.mod(i, len(colors))], dash=dash)))
             _plotly_format(fig, kwargs)
 
         return fig

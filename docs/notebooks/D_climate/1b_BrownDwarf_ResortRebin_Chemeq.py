@@ -44,8 +44,6 @@ import warnings
 warnings.filterwarnings('ignore')
 import astropy.units as u
 import numpy as np
-import matplotlib.pyplot as plt
-# #%matplotlib inline
 from astropy import constants as const
 from astropy import units as u
 import sys
@@ -125,11 +123,9 @@ out = cl_run.climate(opacity_ck, save_all_profiles = True, with_spec=True)
 # Now we can compare how these two methods perform against one another
 
 # %%
-plt.ylim(200,1.7e-4)
-plt.semilogy(out['temperature'],out['pressure'],"r", label='Resort-Rebin, Chemical Equilibrium')
-plt.semilogy(temp_guess,pressure,color="k",linestyle="--", label='Pre-weighted CK, Chemical Equilibrium')
-plt.legend()
-plt.ylabel('Pressure [bars]')
-plt.xlabel('Temperature [K]')
+jpi.pt([out, {'pressure': pressure, 'temperature': temp_guess}],
+       legend=['Resort-Rebin, Chemical Equilibrium', 'Pre-weighted CK, Chemical Equilibrium'],
+       colors=['red', 'black'], line_dash=['solid', 'dashed'], backend='plotly',
+       y_range=[200, 1.7e-4], width=700, height=500)
 
 # %%

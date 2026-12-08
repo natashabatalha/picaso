@@ -30,8 +30,6 @@ import warnings
 warnings.filterwarnings('ignore')
 import astropy.units as u
 import numpy as np
-import matplotlib.pyplot as plt
-# %matplotlib inline
 
 # %%
 # In this case, since we're not using the pre-weighted grid, we don't need to set a ck_db and we can just set the method to 'resortrebin'
@@ -146,24 +144,10 @@ out = cl_run.climate(opacity_ck, save_all_profiles=True,with_spec=True)
 # %%
 base_case = jdi.pd.read_csv(jdi.HJ_pt(), sep=r'\s+')
 
-plt.figure(figsize=(10,10))
-plt.ylabel("Pressure [Bars]", fontsize=25)
-plt.xlabel('Temperature [K]', fontsize=25)
-plt.ylim(500,1e-4)
-plt.xlim(200,3000)
 
-plt.semilogy(out['temperature'],out['pressure'],color="r",linewidth=3,label="Our Run")
-
-plt.semilogy(base_case['temperature'],base_case['pressure'],color="k",linestyle="--",linewidth=3,label="WASP-39 b ERS Run")
-
-
-plt.minorticks_on()
-plt.tick_params(axis='both',which='major',length =30, width=2,direction='in',labelsize=23)
-plt.tick_params(axis='both',which='minor',length =10, width=2,direction='in',labelsize=23)
-
-plt.legend(fontsize=15)
-
-plt.title(r"T$_{\rm eff}$= 1000 K, log(g)=5.0",fontsize=25)
+jpi.pt([out, base_case], legend=['Our Run', 'WASP-39 b ERS Run'], colors=['red', 'black'],
+       line_dash=['solid', 'dashed'], backend='plotly', x_range=[200, 3000], y_range=[500, 1e-4],
+       width=600, height=600)
 
 
 

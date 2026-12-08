@@ -114,20 +114,12 @@ h2o_cond_p, h2o_cond_t = vdi.condensation_t('H2O', 1, 2.2, pressure = out['press
 pressure_bobcat,temp_bobcat = np.loadtxt(jdi.os.path.join(
                             sonora_profile_db,f"t{teff}g{grav}nc_m0.0.cmp.gz"),
                             usecols=[1,2],unpack=True, skiprows = 1)
-plt.figure(figsize=(8,6))
-plt.ylabel("Pressure [Bars]")
-plt.xlabel('Temperature [K]')
-plt.xlim(0,max(out['temperature'])+50)
-plt.ylim(3e3,1e-3)
+bobcat = {'pressure': pressure_bobcat, 'temperature': temp_bobcat}
+h2o_cond = {'pressure': h2o_cond_p, 'temperature': h2o_cond_t}
 
-plt.plot(h2o_cond_t,h2o_cond_p, 'b', label = 'H2O Condensation Curve')
-plt.semilogy(temp_bobcat,pressure_bobcat,color="k",linestyle="--",linewidth=3,label="Sonora Bobcat")
-
-plt.semilogy(out['temperature'],out['pressure'],label="Our Cloudy Run")
-
-plt.legend()
-plt.tight_layout()
-plt.show()
+jpi.pt([h2o_cond, bobcat, out], legend=['H2O Condensation Curve', 'Sonora Bobcat', 'Our Cloudy Run'],
+       colors=['blue', 'black', 'red'], line_dash=['dotted', 'dashed', 'solid'], backend='plotly',
+       x_range=[0, max(out['temperature'])+50], y_range=[3e3, 1e-3], width=700, height=500)
 
 # %% [markdown]
 # Now you should be able to see a mostly smooth PT profile that's a little warmer than the cloud-free Sonora Bobcat profile. Even though it looks warmer, the actual effective temperature of the object is the same because the water cloud opacity blocks out some of the flux.
@@ -275,24 +267,10 @@ out_patchy = cl_run.climate(opacity_ck, save_all_profiles=True,with_spec=True)
 
 # %%
 # now let's plot the results!
-pressure_bobcat,temp_bobcat = np.loadtxt(jdi.os.path.join(
-                            sonora_profile_db,f"t{teff}g{grav}nc_m0.0.cmp.gz"),
-                            usecols=[1,2],unpack=True, skiprows = 1)
-plt.figure(figsize=(8,6))
-plt.ylabel("Pressure [Bars]")
-plt.xlabel('Temperature [K]')
-#plt.xlim(0,max(out['temperature'])+50)
-plt.ylim(3e3,1e-3)
-
-plt.plot(h2o_cond_t,h2o_cond_p, 'b')#, label = 'H2O Condensation Curve')
-plt.semilogy(temp_bobcat,pressure_bobcat,color="k",linestyle="--",linewidth=3,label="Sonora Bobcat")
-
-plt.semilogy(out['temperature'],out['pressure'],label="Our Fully Cloudy Run")
-plt.semilogy(out_patchy['temperature'],out_patchy['pressure'],label="Our Patchy Cloud Run")
-
-plt.legend()
-plt.tight_layout()
-plt.show()
+jpi.pt([h2o_cond, bobcat, out, out_patchy],
+       legend=['H2O Condensation Curve', 'Sonora Bobcat', 'Our Fully Cloudy Run', 'Our Patchy Cloud Run'],
+       colors=['blue', 'black', 'red', 'orange'], line_dash=['dotted', 'dashed', 'solid', 'solid'],
+       backend='plotly', y_range=[3e3, 1e-3], width=700, height=500)
 
 # %% [markdown]
 # What you should notice here, because the patchy clouds reduces the amount of cloud opacity in the atmosphere, the PT profile is not shifted to be as warm as the fully cloudy model but is rather closer to the cloud-free Sonora Bobcat profile
