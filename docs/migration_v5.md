@@ -2,9 +2,16 @@
 
 This page lists the changes in PICASO v5 that can change results or break code written for v4, and what to do about each one. Most v4 code runs unchanged.
 
-:::{note}
-v5 is still in development, so this list is not complete yet.
-:::
+Changes that can shift computed spectra or climate profiles:
+
+- The default stellar grid is now PHOENIX
+- Thermal emission is reported at the top of the atmosphere
+- Collision-induced absorption uses the gravity of each layer
+- One Stefan–Boltzmann constant everywhere
+- Level fluxes from `spectrum()` match the climate energy budget
+- Grid chemistry mixing ratios sum to 1
+
+The other sections are about code that may need updating.
 
 ## Python 3.11 or newer is required
 
@@ -48,6 +55,40 @@ In v4, the Toon thermal solver (`get_thermal_1d`, `get_thermal_3d`) returned the
 **What changes:** thermal spectra (`thermal`, `fpfs_thermal`, brightness temperatures) get slightly darker only where the top layer is not optically thin, which in practice means the cores of the strongest lines. For a brown dwarf on the full opacity database the bolometric flux changes by about 0.001% and the largest change in any wavelength bin is about 5%; most bins do not change. Converged climate profiles are not affected, because climate uses the level fluxes, which have not changed.
 
 **What to do:** nothing. If you compare against v4 spectra, expect small differences in strong line cores. To limit how much the top layer matters in either version, put the top of your pressure grid where the atmosphere is optically thin.
+
+## Collision-induced absorption uses the gravity of each layer
+
+Collision-induced absorption (CIA, e.g. H2-H2 and H2-He) is tabulated per amagat², so PICASO converts it to an optical depth using the gas column in each layer, which depends on gravity. In v4 that conversion always used the single planet gravity (`atm.planet.gravity`), even when you gave a mass and radius and every other part of the calculation (column densities and altitudes) used GM/r² gravity that falls off with height. In v5 the CIA conversion uses the same layer gravity as everything else (issue #362). The conversion is also now done in cgs units throughout. That part changes no numbers: it only removes ad hoc factors.
+
+**What changes:** only models with gravity set from mass and radius, for example `gravity(mass=..., radius=...)`. Gravity in a layer at height z above the reference radius R is lower by (R/(R+z))², so the CIA optical depth of that layer goes up by ((R+z)/R)². This matters most for puffy, low-gravity planets, in the upper atmosphere, and in the H2-H2 and H2-He windows of transmission and thermal spectra. Models set with a constant `gravity(gravity=...)` are unchanged. The 3D solvers also now use the gravity of each column.
+
+**What to do:** nothing. If you compare v4 and v5 spectra of extended atmospheres, expect slightly stronger CIA features.
+
+## One Stefan–Boltzmann constant everywhere
+
+v4 used three values of the Stefan–Boltzmann constant: `5.6687e-5` (the internal heat flux for a given `T_int`, the energy-injection tidal flux, and the self-consistent Kzz), `5.67e-5` (the `effective_temperature` returned by thermal spectra) and astropy's value elsewhere. v5 uses the CODATA 2018 value, `fluxes.SIGMA_SB = 5.670374419e-5` erg cm⁻² s⁻¹ K⁻⁴, everywhere.
+
+**What changes:** the internal flux for a given `T_int` is 0.03% higher, and the `effective_temperature` of a thermal spectrum is about 0.002% lower. Both are far below any real uncertainty, but converged climate profiles do not match v4 bit for bit.
+
+**What to do:** nothing.
+
+## Level fluxes from `spectrum()` match the climate energy budget
+
+In v4, asking `spectrum()` for level fluxes (`approx(get_lvl_flux=True)`) also switched the thermal calculation to a bin-integrated blackbody with zero-width bins. That changed the thermal spectrum itself by a factor of about 10⁸, and the level fluxes could not be compared with the energy budget of `climate()`. Reflected-light level fluxes had two more problems: with correlated-k opacities (`ck` and `resortrebin`) only the last Gauss point was kept, which is about 1% of the flux, and the top-of-atmosphere flux came out as 2π/3·F0PI because of the disk averaging.
+
+In v5:
+
+- the thermal spectrum always uses the monochromatic blackbody, so requesting level fluxes no longer changes it;
+- the new `approx(integrated_energy=True)` returns thermal level fluxes as energy per bin with the real bin widths, exactly as `climate()` computes them, and `star()` returns the per-bin stellar flux whenever `integrated_energy=True`;
+- reflected level fluxes sum over every Gauss point and are averaged per unit area over the visible hemisphere;
+- `phase_angle(0, num_gangle=1, num_tangle=1)` is a single plane-parallel column at μ₀ = 0.5, the geometry climate uses for starlight;
+- `inputs(climate=True)` always turns on `get_lvl_flux` and `integrated_energy`.
+
+If you call `fluxes.get_thermal_1d` directly, `calc_type` is replaced by two flags, `integrated_energy` (in the same argument position) and `get_lvl_flux`.
+
+**What changes:** spectra computed without level fluxes are unchanged (the regression snapshot matches bit for bit). Level fluxes from `spectrum()`, and thermal spectra computed together with them, differ from v4.
+
+**What to do:** to check energy balance, follow the [level fluxes tutorial](https://natashabatalha.github.io/picaso/notebooks/I_usefultools/Level_Fluxes.html) or use the new `inputs.energy_budget`. Replace `calc_type` with `integrated_energy` in direct calls to `get_thermal_1d`.
 
 ## Spherical harmonics level fluxes use `get_lvl_flux`
 
@@ -124,3 +165,36 @@ These functions and classes were marked deprecated (their names end in `_depreca
 Functions labelled legacy are kept, including `compute_opacity_legacy`, `t_start_legacy`, `get_legacy_data_1460` and `get_legacy_data_1060`, as is the 1060-grid code (`chem_method='visscher_1060'`).
 
 **What to do:** if you call one of these, switch to its current version: `get_reflected_1d`, `get_thermal_1d`, `premix_atmosphere` / `premix_atmosphere_photochem`, `deq_chem.get_quench_levels`, `get_altitude`, the `picaso.retrieval` and `picaso.analyze` tools, and `picaso.justplotit` instead of `picaso.WIP_justplotit`.
+
+## Driver files must give only two of gravity, mass and radius
+
+In v4, the `[object]` section of a driver TOML could set `gravity`, `mass` and `radius` all at once, even though the three can disagree. In v5 that raises a `ValueError` ("Object gravity is over-specified"), in both spectrum and climate configs.
+
+**What to do:** delete one of the three from `[object]`. Keep `mass` and `radius` if you want GM/r² gravity that changes with height (see "Collision-induced absorption uses the gravity of each layer" above).
+
+## Climate outputs
+
+- `fnet/fnetir`: where the net infrared flux is exactly zero, the ratio is now `nan` instead of `inf` (or `nan`) with a divide-by-zero warning (issue #326).
+- `ptchem_df` now has a `kz` column holding the converged Kzz whenever a Kzz is computed (clouds, `diseq_chem=True` or `save_all_kzz=True`) (issue #405).
+- `save_all_kzz=True` now returns `all_kzz` on its own. In v4 it also needed `save_all_profiles=True`.
+
+**What to do:** if your code checks `fnet/fnetir` with `np.isinf`, check with `~np.isfinite` instead.
+
+## Optional features are installed as extras
+
+`pip install picaso` installs what you need to compute spectra and climate models. The driver, the retrieval samplers, picaso-app and the new Nimbus cloud model are optional extras with declared dependencies:
+
+- `pip install "picaso[driver]"`: TOML-driven runs and retrievals (`picaso.driver`)
+- `pip install "picaso[nautilus]"`, `"picaso[dynesty]"`, `"picaso[ultranest]"` or `"picaso[samplers]"`: retrieval samplers
+- `pip install "picaso[app]"`: picaso-app (includes `driver`)
+- `pip install "picaso[nimbus]"`: the Nimbus cloud model. MieNet is not on PyPI, so it is installed separately: `pip install git+https://github.com/MieNet-org/mienet.git`
+
+`bibtexparser` is now version 2 (see "References use bibtexparser 2" above).
+
+**What to do:** if `import picaso.driver` or a sampler fails with a missing module, install the matching extra.
+
+## `zero_point='night_transit'` warns for reflected light
+
+`atmosphere_4d(zero_point=...)` is kept in v5. The v4 message saying it would be deprecated is gone. Reflected light always uses `zero_point='secondary_eclipse'`, because its phase 0 is full phase. In v4, asking for `'night_transit'` in reflected light only printed a note when `verbose=True`. v5 raises a `UserWarning` and still uses `'secondary_eclipse'`, so results do not change.
+
+**What to do:** pass `zero_point='secondary_eclipse'` for reflected-light phase curves to silence the warning.

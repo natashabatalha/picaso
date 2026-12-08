@@ -31,6 +31,14 @@ v5 already changes results relative to v4 (PHOENIX default stellar grid, gravity
 
 ---
 
+## 0. Before merging `gridtree` → `dev` (for team review)
+
+- [ ] Run the full test suite on `gridtree`: unit tests, `needs_full_data` integration tests, notebook tests (`picaso-notebooks`) and `test_readme_quickstart.py`. Many tutorials changed (`energy_budget`, `jpi.pt`, References, Sonora, TLSE, SH level fluxes)
+- [x] `docs/migration_v5.md` finished: added CIA layer gravity (#362), Stefan–Boltzmann constant, level fluxes from `spectrum()` / `calc_type` → `integrated_energy`, driver gravity over-specification, climate outputs (#326, #405), optional extras, `zero_point` warning; removed the "still in development" note
+- [x] `HISTORY.rst` 5.0 entry drafted, by category (driver/retrievals, picaso-app, data, climate, clouds, transit, RT, Sonora, chemistry, references, plotting, performance, tests, removed, bug fixes). Review wording and fill in the date when tagging
+- [ ] Decide on the default opacity db (see section 2, "Default opacity db"), or flag it to the team as an open question
+- `dev` has no commits that `gridtree` lacks, so the merge should be clean
+
 ## 1. Issues to address in v5
 
 ### Small 
@@ -71,7 +79,7 @@ Only if beta cloud resources come through in time. If not, move it to v5.1.
 - [x] **#450** bibtexparser 1.4 → 2.1: see "References tools on bibtexparser 2.1" below. Merge (or close in favour of our own PR) once the port is done.
 - [x] **#279** Fixed clouds: the PR can't be merged as is (see "Fixed clouds in climate" below). Close it with a note pointing to the v5 work, and credit @aditya-sengupta.
 - [x] **#360** Optimize opacity reading: closed.
-- [ ] **#406** Nimbus integration: merge into v5
+- [x] **#406** Nimbus integration: merged (`d644046`): optional `picaso[nimbus]` extra, nimbus in climate and the static-cloud example, `tests/test_nimbus_climate.py`
 
 ### Medium: fixed clouds in climate (from PR #279)
 
@@ -85,7 +93,7 @@ The goal: the user sets a cloud profile at the start of a climate run, and the c
 - [x] Tutorial: `docs/notebooks/D_climate/11_StaticClouds.py` ("Static Clouds in Climate Model"). Climate page in picaso-app: not done
 - [x] Tutorial uses picaso functions instead of in-notebook helpers: new `inputs.energy_budget` (level fluxes at fixed T, climate-output format), `jpi.pt` with several profiles, cloud hatching in `jpi.flux_analyzer`. `flux_analyzer` is still matplotlib only (a plotly backend would be a nice follow-up)
 - [x] Level_Fluxes tutorial (I_usefultools) uses `energy_budget` (`flux_net_radiative`, `tint_computed`; the profile/cloud are set with `atmosphere(df=)` / `clouds()` / `clouds_reset()` beforehand, `energy_budget` never changes the bundle) and the new `jpi.equilibrium_check` instead of its own helper and matplotlib figure; same numbers as before. 10_ExcludeMol T(P) and brightness-temperature comparisons use `jpi.pt` / `jpi.spectrum` (plotly)
-- [ ] Optional: the other D_climate tutorials still compare T(P) to Sonora/ERS references with hand-made matplotlib (could use `jpi.pt` with a list)
+- [x] The other D_climate tutorials (1, 1b, 2, 2b, 4, 4b, 5, 6, 8, 9) now compare T(P) to Sonora/ERS/benchmark references with `jpi.pt` (plotly). `jpi.pt` takes any dict/DataFrame with `pressure` and `temperature` (Sonora profiles, condensation curves) and a per-line `line_dash`. Chemistry and spectrum comparisons are still matplotlib
 - [x] Credit @aditya-sengupta in HISTORY.rst
 - Note: `optics.py` uses the cloud `g0` as the layer asymmetry even where the cloud `opd` is 0, so a cloud with `opd=0, g0>0` changes the delta-Eddington scaling of the gas. Existing behaviour, not changed here.
 - Fixed on the way: `profile()` unpacked the patchy-cloud clear opacities as `holes[0]` twice (no-delta-Eddington tuple should be `holes[1]`); affects patchy virga clouds in climate too.
@@ -173,6 +181,23 @@ Agreed design: `@cite` holds the DOIs (and now a `feature` label); a run only re
 - [x] Sphinx hook (`docs/conf.py`, `autodoc-process-docstring` → `references.docstring_citation_lines`): every `@cite` function's API entry ends with a "Cite" list (feature, paper names, DOI links). `docs/picaso.rst` now also documents `analyze`, `climate`, `deq_chem`, `driver`, `fluxes_noalloc`, `references`, `sonora`
 - [ ] Docstring rst warnings in the API docs (existing docstrings, e.g. `climate.find_strat`, `driver.log_likelihood`, `fluxes.chapman`, `sonora.read_sonora_spectrum`); not blocking, the build passes
 
+### TLSE (transit light source effect)
+
+- [x] `inputs.tlse(opa, fhet, thet, tphot)` following Rackham et al. 2018 (Eqn. 2); needs a stellar grid star
+- [x] Works in the driver / retrieval tools; cited with `@cite`
+- [x] Tests (`tests/test_tlse.py`)
+- [x] Tutorial: section in `A_basics/6_AddingTransitSpectrum.py` (example after Moran et al.)
+- [x] In `HISTORY.rst`
+- [ ] Add it to the retrieval tutorials (`J_driver&retrievals/3_Parameterizations` or `4_Retrieval_Setup`) so people can find it there
+- [ ] Spectrum page in picaso-app: expose `fhet` / `thet` (optional)
+
+### SH level fluxes
+
+- [x] SH returns level fluxes for reflected and thermal light (`get_lvl_flux=True`), benchmarked against Toon (`tests/test_sh_vs_toon.py`, `tests/test_sh_level_fluxes.py`)
+- [x] `calculate_fluxes='on'` deprecated; migration-guide entry
+- [x] Tutorial `H_radiativetransfer/4_LevelFluxesSH.py`; in `HISTORY.rst`
+- SH in climate: moved to v5.1 (section 3)
+
 ---
 
 ## 2. Sonora grids + Sonora viewer in picaso-app (#151, #175, #224)
@@ -201,7 +226,7 @@ New page in the **Explore** group of `picaso/driver_ui/navigation.py`, next to "
 - [x] Plot pressure–temperature profiles, overlaying several models to compare them (comparison kept across grids)
 - [x] Plot chemistry profiles, Diamondback clouds (opd, w0, g0 at a chosen wavelength), and published spectra (binned to R)
 - [x] Show which parts of the grid exist (Teff-log g coverage map) and a table of every download: size, what is on disk, download button
-- [ ] "Use this profile" button that sends the profile into the spectrum or climate page as a P–T input or starting guess
+- Tabled: "Use this profile" button that sends the profile into the spectrum or climate page as a P–T input or starting guess. Wait until someone asks for it
 - [x] If no Sonora data is found, link to the download page
 - [ ] Add a GIF of it (section 3, Phase C)
 
@@ -215,6 +240,9 @@ New page in the **Explore** group of `picaso/driver_ui/navigation.py`, next to "
 - Sonora grid interpolation to exact Teff / log g (#151), if users ask for it
 - New physics: #342, #343, #349, #358 (bond albedo; merge if Vighnesh sends a PR), #415
 - Cloud-hosted opacities #255, if it doesn't make v5
+- SH in the climate solver (level fluxes are ready, see "SH level fluxes")
+- Sonora viewer "Use this profile" button, if users ask for it
+- `@cite` Steps 5–7 (`References.get_all`, retire `methods`/`current`, app `references.txt` with `.bib`), if not done before tagging
 
 - [ ] Create a v5.1 milestone and assign these to it
 
@@ -224,18 +252,18 @@ New page in the **Explore** group of `picaso/driver_ui/navigation.py`, next to "
 
 ### Phase A: Code freeze prep (1–2 weeks)
 
-- [ ] Section 1 fixes on `gridtree`, each with a unit test
-- [ ] Sonora grids + viewer (section 2)
-- [ ] Fixed clouds in climate, bibtexparser 2.1 port, merge Nimbus (#406)
-- [ ] Code-wide `@cite` tracking + `References.py` notebook update (section 1)
+- [x] Section 1 fixes on `gridtree`, each with a unit test (except the "Close or tidy" items)
+- [x] Sonora grids + viewer (section 2); default opacity db still open
+- [x] Fixed clouds in climate, bibtexparser 2.1 port, merge Nimbus (#406)
+- [ ] Code-wide `@cite` tracking + `References.py` notebook update (section 1): Steps 0–4 done; Steps 5–7 open
 - [ ] Run the full integration suite locally (`needs_full_data` tests), the notebook tests and `test_readme_quickstart.py`
 - [ ] Clean-install check in a new Python 3.12 environment: `pip install "picaso[app]"` → `picaso-data setup --bundle default-planet` → `picaso-app`
 
 ### Phase B: Docs (about 1 week)
 
-- [ ] Finish `docs/migration_v5.md`: #443, #339, the deprecated-code removals, the gravity / k_B / CIA fixes, and remove the "still in development" note
-- [ ] `5.0` entry in `HISTORY.rst`, organized around the seven highlights, with tutorial links
-- [ ] Check that each highlight has a tutorial page: driver, retrievals (incl. Nautilus), 3D transits, Radiative Transfer 101, running the tests, picaso-app, `picaso-data`
+- [x] Finish `docs/migration_v5.md`: #443, #339, the deprecated-code removals, the gravity / Stefan–Boltzmann / CIA fixes, and remove the "still in development" note
+- [x] `5.0` entry in `HISTORY.rst`, organized by category, with tutorial names (draft; turn the tutorial names into doc links and set the date at tagging)
+- [ ] Check that each highlight has a tutorial page: driver, retrievals (incl. Nautilus), 3D transits, Radiative Transfer 101, running the tests, picaso-app, `picaso-data`, TLSE, SH level fluxes, Sonora, Bond albedo, static clouds, references
 - [ ] README: list the highlights, show the hero GIF, link the migration guide
 
 ### Phase C: picaso-app GIFs (in parallel with B, a few days)
@@ -250,7 +278,7 @@ Script the recordings with Playwright so they can be regenerated with one comman
 - [ ] GIF 5, retrieval: upload data, pick free parameters and priors, choose a sampler (Nautilus)
 - [ ] GIF 6, analysis: interactive corner plot
 - [ ] GIF 7, information content: Jacobians and information statistics
-- [ ] GIF 8, Sonora viewer: compare grid profiles, send one into a climate run
+- [ ] GIF 8, Sonora viewer: compare grid profiles across grids
 - [ ] Hero GIF in the README; the others on their tutorial pages. Static screenshot for the JOSS paper.
 
 ### Phase D: JOSS paper (about 2 weeks of writing; submit soon after tagging)
