@@ -717,7 +717,9 @@ class ReferenceTable():
             groups = self._groups(section, by)
             if not groups:
                 continue
-            body = ''.join(f'{name.replace("&", r"\&")} & {cites(rows)} \\\\\n' for name, rows in groups.items())
+            # no backslash inside the f-string braces: python < 3.12 does not allow it
+            escaped_amp = r'\&'
+            body = ''.join(f'{name.replace("&", escaped_amp)} & {cites(rows)} \\\\\n' for name, rows in groups.items())
             tables.append('\\begin{table*}\n\\centering\n\\begin{tabular}{l|l}\n'
                           f'{header} & Reference \\\\\n\\hline\n{body}'
                           f'\\end{{tabular}}\n\\caption{{{caption}}}\n\\label{{{label}}}\n\\end{{table*}}\n')

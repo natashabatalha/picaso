@@ -184,7 +184,7 @@ def jacobian(picaso_class = None, params=None, method='forward', d_param=1e-2, i
                 raise Exception(f'Parameter path {path} not found in configuration. If this was intended to be a def.[input] then def_kwargs needs to be supplied with keyword matching def.fun.[input] and associated parameters that you want to stay constant in the function run. E.g., def.cloud.dp would require a dictionary with that as a keyword and all assocated inputs to cloud')
             else: 
                 if path.split('.')[-1] not in def_kwargs[path].keys():
-                    raise Exception(f'Parameter {path.split('.')[-1]} was not included in the dictionary element {path} and is needed to set the initial state vector')
+                    raise Exception(f'Parameter {path.split(".")[-1]} was not included in the dictionary element {path} and is needed to set the initial state vector')
                 val = def_kwargs[path][path.split('.')[-1]]
                 requires_function_rerun[i] = True
         #if not isinstance(val, (int, float, np.int64, np.float64)):
