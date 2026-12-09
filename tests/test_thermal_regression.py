@@ -20,12 +20,22 @@ letting the level-flux request change the thermal spectrum. flux_at_top and the 
 were updated in v5 when the solver started reporting the upward flux at the top level instead of the
 top-layer midpoint (issue #443); the level fluxes did not change. The spectrum entries were
 updated when the HJ.pt profile started being read with float_precision='round_trip', so that they
-no longer depend on the pandas version (pandas 3.1 changed its default float parser). Regenerate it only when a change to the
-thermal solver is meant to change its output:
+no longer depend on the pandas version (pandas 3.1 changed its default float parser). Regenerate it
+only when a change to the thermal solver is meant to change its output:
 
     python tests/test_thermal_regression.py
+
+rtol=1e-12 only holds on the OS and CPU that wrote the snapshot (stored in it as _platform). A
+different libm exp or numba's use of fused multiply-add changes the last bits. On any other platform
+(e.g. linux x86_64 in CI, when the snapshot was written on a Mac) each array is instead compared to
+within a fraction of its maximum. The downward level fluxes (flux_minus, flux_minus_mdpt) are ill
+conditioned: changing the inputs by 1 ulp moves a few of their elements by up to 6e-5 of the array
+maximum, so they get CROSS_PLATFORM_ATOL_DOWNWARD. Everything else moves by less than 2e-7 of its
+maximum between platforms and gets CROSS_PLATFORM_ATOL, which still catches the issue #443 change
+(4e-6 of the maximum in the end-to-end spectra and 4e-3 to 6e-1 in the synthetic cases).
 """
 import os
+import platform
 from pathlib import Path
 
 import numpy as np
@@ -40,6 +50,10 @@ GOLDEN = REPO_ROOT / 'reference' / 'base_cases' / 'testing' / 'thermal_1d_regres
 MINI_OPACITY_DB = (REPO_ROOT / 'reference' / 'base_cases' / 'retrieval_example' /
                    'testing_file_only_H2O_CO2_example_opacities.db')
 RTOL = 1e-12
+# fractions of the array maximum, used when the snapshot was written on another OS or CPU
+CROSS_PLATFORM_ATOL = 1e-6
+CROSS_PLATFORM_ATOL_DOWNWARD = 1e-3
+DOWNWARD_KEYS = ('flux_minus', 'flux_minus_mdpt')
 LEVEL_KEYS = ('flux_minus', 'flux_plus', 'flux_minus_mdpt', 'flux_plus_mdpt')
 
 # outgoing cos(angle); 0.5 is avoided because lamda*ubar1 -> 1 there when w0 -> 0, which makes
@@ -159,24 +173,39 @@ def golden():
         return {key: data[key] for key in data.files}
 
 
-def assert_matches(actual, expected, key):
+def this_platform():
+    return f'{platform.system()}-{platform.machine()}'
+
+
+def assert_matches(actual, expected, key, same_platform=True):
     actual = np.asarray(actual)
     assert actual.shape == expected.shape, f'{key}: shape {actual.shape} != {expected.shape}'
     scale = np.max(np.abs(expected)) if expected.size else 0.0
-    np.testing.assert_allclose(actual, expected, rtol=RTOL, atol=RTOL * scale, err_msg=key)
+    if same_platform:
+        rtol, atol = RTOL, RTOL
+    else:
+        rtol = 0
+        atol = CROSS_PLATFORM_ATOL_DOWNWARD if key.split('|')[1] in DOWNWARD_KEYS else CROSS_PLATFORM_ATOL
+    np.testing.assert_allclose(actual, expected, rtol=rtol, atol=atol * scale, err_msg=key)
+
+
+@pytest.fixture(scope='module')
+def same_platform(golden):
+    """True when this run is on the OS and CPU that wrote the snapshot, where rtol=1e-12 holds."""
+    return str(golden.get('_platform', '')) == this_platform()
 
 
 @pytest.mark.parametrize('name', SYNTHETIC_CASES)
-def test_get_thermal_1d_matches_snapshot(golden, name):
+def test_get_thermal_1d_matches_snapshot(golden, same_platform, name):
     for key, actual in synthetic_outputs(name).items():
-        assert_matches(actual, golden[key], key)
+        assert_matches(actual, golden[key], key, same_platform)
 
 
 @pytest.mark.parametrize('name', SYNTHETIC_CASES)
-def test_top_only_path_matches_snapshot(golden, name):
+def test_top_only_path_matches_snapshot(golden, same_platform, name):
     """get_lvl_flux=False skips the level fluxes but must give the same flux at the top."""
     flux_at_top, level = run_synthetic(name, get_lvl_flux=False)
-    assert_matches(flux_at_top, golden[f'{name}|flux_at_top'], f'{name}|flux_at_top')
+    assert_matches(flux_at_top, golden[f'{name}|flux_at_top'], f'{name}|flux_at_top', same_platform)
     assert all(arr.size == 0 for arr in level)
 
 
@@ -213,13 +242,13 @@ def test_level_fluxes_do_not_change_the_spectrum():
 
 
 @pytest.mark.parametrize('name', E2E_CASES)
-def test_thermal_spectrum_matches_snapshot(golden, name):
+def test_thermal_spectrum_matches_snapshot(golden, same_platform, name):
     for key, actual in run_spectrum(name).items():
-        assert_matches(actual, golden[key], key)
+        assert_matches(actual, golden[key], key, same_platform)
 
 
 def regenerate():
-    snapshot = {}
+    snapshot = {'_platform': np.array(this_platform())}
     for name in SYNTHETIC_CASES:
         snapshot.update(synthetic_outputs(name))
     for name in E2E_CASES:
