@@ -4,12 +4,18 @@ rotating the longitudes an extra 180 degrees; 'secondary_eclipse' does not rotat
 phase angles are star-planet-observer angles, so phase 0 is always full phase: there 'night_transit'
 cannot apply, and PICASO warns and uses 'secondary_eclipse'. Uses the HJ_pt_3d example GCM in git.
 """
+import importlib.util
 import warnings
 
 import numpy as np
 import pytest
 
 from picaso import justdoit as jdi
+
+# regridding the GCM onto the phase-angle grid needs xesmf, which needs ESMF and so is not
+# pip installable (and not in CI); see picaso/build_3d_input.py
+needs_xesmf = pytest.mark.skipif(importlib.util.find_spec('xesmf') is None,
+                                 reason='regridding needs xesmf (conda install -c conda-forge xesmf)')
 
 N_PHASES = 4
 
@@ -34,12 +40,14 @@ def run(calculation, zero_point):
     return case.inputs['shift'], zero_point_warnings
 
 
+@needs_xesmf
 def test_thermal_night_transit_rotates_by_180_without_a_warning():
     shift, caught = run('thermal', 'night_transit')
     np.testing.assert_array_equal(shift, np.full(N_PHASES, 180.))
     assert caught == []
 
 
+@needs_xesmf
 @pytest.mark.parametrize('calculation', ['thermal', 'reflected'])
 def test_secondary_eclipse_does_not_rotate_or_warn(calculation):
     shift, caught = run(calculation, 'secondary_eclipse')
@@ -47,6 +55,7 @@ def test_secondary_eclipse_does_not_rotate_or_warn(calculation):
     assert caught == []
 
 
+@needs_xesmf
 def test_reflected_night_transit_warns_and_uses_secondary_eclipse():
     shift, caught = run('reflected', 'night_transit')
     np.testing.assert_array_equal(shift, np.zeros(N_PHASES))

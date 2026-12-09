@@ -6,10 +6,16 @@ geometry from phase_angle(num_gangle=1)) raise a clear error instead of failing 
 silently ignored. These run on the mini opacity db and the bundled 3d hot Jupiter profile with fixed
 abundances, so they need no chemistry grid or downloaded data.
 """
+import importlib.util
 import warnings
 
 import numpy as np
 import pytest
+
+# regridding the GCM onto the phase-angle grid needs xesmf, which needs ESMF and so is not
+# pip installable (and not in CI); see picaso/build_3d_input.py
+needs_xesmf = pytest.mark.skipif(importlib.util.find_spec('xesmf') is None,
+                                 reason='regridding needs xesmf (conda install -c conda-forge xesmf)')
 
 
 @pytest.fixture(scope='module')
@@ -33,6 +39,7 @@ def brown_dwarf_3d(gcm_profile, **approx):
     return case
 
 
+@needs_xesmf
 def test_3d_honors_exclude_mol(mini_opacity, gcm_profile):
     from picaso.justdoit import normalize_exclude_mol
     with_h2o = brown_dwarf_3d(gcm_profile).spectrum(mini_opacity, calculation='thermal', dimension='3d')['thermal']
@@ -42,6 +49,7 @@ def test_3d_honors_exclude_mol(mini_opacity, gcm_profile):
     assert np.all(np.isfinite(with_h2o)) and not np.allclose(with_h2o, without_h2o)
 
 
+@needs_xesmf
 def test_level_fluxes_are_1d_only(mini_opacity, gcm_profile):
     case = brown_dwarf_3d(gcm_profile, get_lvl_flux=True)
     with pytest.raises(Exception, match='only computed for 1d'):

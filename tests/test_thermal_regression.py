@@ -18,7 +18,9 @@ entries were updated when spectrum() started computing level fluxes as the clima
 blackbody integrated over the real wavenumber bins) instead of with zero-width bins, and stopped
 letting the level-flux request change the thermal spectrum. flux_at_top and the thermal entries
 were updated in v5 when the solver started reporting the upward flux at the top level instead of the
-top-layer midpoint (issue #443); the level fluxes did not change. Regenerate it only when a change to the
+top-layer midpoint (issue #443); the level fluxes did not change. The spectrum entries were
+updated when the HJ.pt profile started being read with float_precision='round_trip', so that they
+no longer depend on the pandas version (pandas 3.1 changed its default float parser). Regenerate it only when a change to the
 thermal solver is meant to change its output:
 
     python tests/test_thermal_regression.py
@@ -130,7 +132,9 @@ def run_spectrum(name):
     opa = jdi.opannection(filename_db=str(MINI_OPACITY_DB))
     case = jdi.inputs(calculation='browndwarf')
     case.gravity(gravity=100, gravity_unit=u.Unit('m/(s**2)'))
-    pt = pd.read_csv(jdi.HJ_pt(), sep=r'\s+')
+    # round_trip parses every float to the exact double in the file. pandas < 3.1 parsed some values
+    # 1 ulp off by default, which moved the spectrum by ~3e-7, far outside RTOL
+    pt = pd.read_csv(jdi.HJ_pt(), sep=r'\s+', float_precision='round_trip')
     df = pd.DataFrame({'pressure': pt['pressure'], 'temperature': pt['temperature'],
                        'H2': 0.85, 'He': 0.15, 'H2O': 3e-4, 'CO2': 1e-6})
     case.atmosphere(df=df)

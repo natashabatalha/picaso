@@ -111,6 +111,9 @@ app = [
 # running the unit tests (see tests/): pip install -e ".[test]"
 test = [
     "picaso[driver]",
+    # the driver UI and plotly figures are tested, and the retrieval example in git is an UltraNest run
+    "picaso[app]",
+    "ultranest",
     "pytest",
     "pytest-cov",
 ]

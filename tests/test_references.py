@@ -387,7 +387,10 @@ def test_output_xarray_references_round_trip(mini_opacity, tmp_path):
     case = jdi.inputs()
     case.phase_angle(0)
     case.gravity(gravity=25, gravity_unit=jdi.u.Unit('m/(s**2)'))
-    case.star(mini_opacity, 5000, 0, 4.0)
+    #a blackbody star from a file, so this runs without the phoenix grid (not in git)
+    from test_xarray_io import write_blackbody_star
+    case.star(mini_opacity, filename=str(write_blackbody_star(tmp_path / 'star.txt')), w_unit='um',
+              f_unit='erg/(cm**2*s*cm)')
     case.atmosphere(filename=jdi.jupiter_pt(), sep=r'\s+')
     df = case.spectrum(mini_opacity, calculation='reflected', full_output=True)
 
