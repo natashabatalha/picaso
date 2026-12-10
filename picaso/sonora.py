@@ -142,6 +142,32 @@ def read_diamondback_cld(filename):
     df = pd.read_csv(filename, sep=r'\s+')
     return df.rename(columns={'tau':'opd'})[['opd','g0','w0']]
 
+@cite('10.3847/1538-4357/ac141d', feature='Sonora grid (Bobcat)')
+def read_bobcat_model(filename):
+    """
+    Reads a Sonora Bobcat structure file (.cmp.gz or .dat), see `read_sonora_model`
+    """
+    return read_sonora_model(filename)
+
+@cite('10.3847/1538-4357/ad18c2', '10.3847/2515-5172/add407', feature='Sonora grid (Elf Owl)')
+def read_elfowl_model(filename):
+    """
+    Reads a Sonora Elf Owl model file (.nc), see `read_sonora_model`
+    """
+    return read_sonora_model(filename)
+
+@cite('10.3847/1538-4357/ae9609', feature='Sonora grid (Flame Skimmer)')
+def read_flameskimmer_model(filename):
+    """
+    Reads a Sonora Flame Skimmer model file (.nc), see `read_sonora_model`
+    """
+    return read_sonora_model(filename)
+
+#cited function that `justdoit.inputs.sonora` records in the references for each grid
+#(Diamondback also records its cloud reader when clouds are added)
+SONORA_READERS = {'bobcat': read_bobcat_model, 'diamondback': read_diamondback_pt,
+                  'elfowl': read_elfowl_model, 'flameskimmer': read_flameskimmer_model}
+
 def find_sonora_spectrum(model_file, sonora_path=None):
     """
     Finds the published spectrum of a Sonora grid model. Elf Owl and Flame Skimmer save it in the 

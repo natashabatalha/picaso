@@ -100,7 +100,7 @@ class Parameterize(GridFitter):
         
         return dist 
 
-    @cite('10.3847/1538-3881/ae29e5', feature='Clouds (Virga)')
+    @cite('10.3847/1538-3881/ae29e5', '10.1086/321540', feature='Clouds (Virga)')
     def cloud_virga(self,**virga_kwargs):
         """
         A function that runs picaso virga from justdoit.inputs class. modifies the toml inputs to run 
@@ -114,7 +114,7 @@ class Parameterize(GridFitter):
         df_cld = self.picaso.inputs['clouds']['profile']
         return df_cld.astype(float) 
 
-    @cite('10.3847/1538-3881/ae29e5', feature='Clouds (Virga, flexible fsed)')
+    @cite('10.3847/1538-3881/ae29e5', '10.1086/321540', feature='Clouds (Virga, flexible fsed)')
     def cloud_flex_fsed(self, condensate, base_pressure, ndz, fsed, distribution,
                   lognorm_kwargs = {'sigma':np.nan, 'lograd':np.nan}, 
                   hansen_kwargs={'b':np.nan,'lograd':np.nan}): 

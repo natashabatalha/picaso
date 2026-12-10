@@ -8,7 +8,8 @@ from .climate_log import ClimateReporter
 
 from .wavelength import get_cld_input_grid
 from .sonora import (SONORA_GRIDS, sonora_grid_options, find_sonora_spectrum, read_sonora_spectrum,
-                     read_sonora_model, find_sonora_cloud, read_diamondback_pt, read_diamondback_cld, _detect_sonora_grid, _nearest_sonora_model)
+                     read_sonora_model, find_sonora_cloud, read_diamondback_pt, read_diamondback_cld, _detect_sonora_grid, _nearest_sonora_model,
+                     SONORA_READERS)
 from .optics import RetrieveOpacities, RetrieveOpacitiesHDF5, compute_opacity, RetrieveCKs
 from .disco import get_angles_1d, get_angles_3d, get_phase_quadrature, compute_disco, compress_disco, compress_thermal, compute_transit_disco
 from .justplotit import numba_cumsum, mean_regrid
@@ -1502,6 +1503,13 @@ def find_press(at_tau, a, b, c):
     for iw in range(b): 
         at_press.append(np.interp([at_tau],a[:,iw],c)[0])
     return at_press
+
+@cite('10.3847/1538-4357/ae0583', feature='Clouds (Virga, Aggregates)')
+def virga_aggregates():
+    """
+    Citation for virga's fractal aggregate particles. Does nothing: `inputs.virga` records it
+    when called with ``aggregates=True``, so the aggregates paper shows up in `display_references`.
+    """
 
 @cite('10.1088/0004-637X/724/1/189', feature='Bond albedo')
 def _phase_integral(phases, albedo_by_phase, geometric_albedo=None, weights=None):
@@ -3128,6 +3136,7 @@ class inputs():
             #keeping the absolute c/o value here as 0.458 since this function 
             #reads in bobcat specifically 
             self.chemeq_visscher_2121(cto_absolute=0.458,log_mh=0.0)
+        self.inputs.setdefault('references', {})['picaso.sonora.read_bobcat_model'] = True
         self.inputs['atmosphere']['sonora_filename'] = build_filename
 
     def _sonora_modern(self, sonora_path, grid, teff, chem=None, log_mh=0.0, cto_relative=1.0,
@@ -3165,10 +3174,9 @@ class inputs():
                     "or set add_clouds=False for the cloudy profile without cloud opacity.")
             self.clouds(df=read_diamondback_cld(cld_file))
 
-        if grid == 'diamondback':
-            self.inputs.setdefault('references', {})['picaso.sonora.read_diamondback_pt'] = True
-            if add_clouds and (not np.isnan(row['fsed'])):
-                self.inputs['references']['picaso.sonora.read_diamondback_cld'] = True
+        self.inputs.setdefault('references', {})[f'picaso.sonora.{SONORA_READERS[grid].__name__}'] = True
+        if (grid == 'diamondback') and add_clouds and (not np.isnan(row['fsed'])):
+            self.inputs['references']['picaso.sonora.read_diamondback_cld'] = True
         self.inputs['atmosphere']['sonora_filename'] = os.path.basename(filename)
         self.inputs['atmosphere']['sonora_params'] = {k:float(row[k]) for k in options.columns if k != 'filename'}
 
@@ -4740,7 +4748,7 @@ class inputs():
             self.inputs['clouds']['fthin_cld'] = fthin_cld
 
 
-    @cite('10.3847/1538-3881/ae29e5', feature='Clouds (Virga)')
+    @cite('10.3847/1538-3881/ae29e5', '10.1086/321540', feature='Clouds (Virga)')
     def virga(self, condensates, directory,
         fsed=1, b=1, eps=1e-2, param='const', 
         mh=1, mmw=2.2, kz_min=1e5, sig=2,
@@ -4816,6 +4824,8 @@ class inputs():
 
         """
         self.inputs.setdefault('references', {})['picaso.justdoit.inputs.virga'] = True
+        if aggregates:
+            self.inputs['references']['picaso.justdoit.virga_aggregates'] = True
         #stages inputs for cloudy run and also get kwargs for clouds function which we run at the end of this 
         clouds_kwargs=dict(do_holes=do_holes,fhole=fhole,fthin_cld=fthin_cld)
         self.inputs['clouds']['do_holes']=do_holes
@@ -5793,7 +5803,7 @@ class inputs():
         self.inputs['climate']['inject_beam'] = inject_beam
         self.inputs['climate']['beam_profile'] = beam_profile
     
-    @cite('10.3847/1538-4357/ac9f48', '10.3847/1538-4357/ae47ff', feature='Climate')
+    @cite('10.3847/1538-4357/ac9f48', '10.3847/1538-4357/ae47ff', '10.1006/icar.1998.6071', feature='Climate')
     def climate(self, opacityclass, save_all_profiles = False, with_spec=False,
         save_all_kzz = False, diseq_chem = False, self_consistent_kzz =True
         ,verbose=True, damping=False, watch=None):#,

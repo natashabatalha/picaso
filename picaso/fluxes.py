@@ -667,7 +667,7 @@ def get_reflected_3d(nlevel, wno,nwno, numg,numt, dtau_3d, tau_3d, w0_3d, cosb_3
     
     return xint_at_top
 
-@cite('10.1029/JD094iD13p16287', '10.3847/1538-4357/ab1b51', '10.1016/0019-1035(89)90160-7', feature='Reflected light')
+@cite('10.1029/JD094iD13p16287', '10.3847/1538-4357/ab1b51', '10.1016/0019-1035(89)90160-7', '10.1086/306881', feature='Reflected light')
 @jit(nopython=True, cache=True)
 def get_reflected_1d(nlevel, wno,nwno, numg,numt, dtau, tau, w0, cosb,gcos2, ftau_cld, ftau_ray,
     dtau_og, tau_og, w0_og, cosb_og, 

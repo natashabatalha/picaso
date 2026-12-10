@@ -365,7 +365,7 @@ def test_method_references_dedupe_and_order(refs):
               'spectrum|1d|thermal|toon|1|get_opacities': True}
     rows = pref.method_references(record, refs=refs, always_cite=False)
     features = [r['feature'] for r in rows]
-    assert features == ['Thermal emission'] * 3 + ['Clouds (Virga)']   # RT first, virga once
+    assert features == ['Thermal emission'] * 3 + ['Clouds (Virga)'] * 2   # RT first, virga papers once
     assert rows[0]['paper'] == 'Toon et al. 1989' and rows[0]['key'] == 'toon1989rapid'
     assert rows[-1]['function'] == 'Parameterize.cloud_virga'
 
@@ -402,10 +402,10 @@ def test_output_xarray_references_round_trip(mini_opacity, tmp_path):
     table = jdi.display_references(ds)
     methods = [r for r in table.rows if r['section'] == 'Methods']
     #default raman=1 is the Pollack et al. 1986 approximation
-    assert [r['feature'] for r in methods] == ['Reflected light'] * 3 + ['Reflected light (disk integration)',
+    assert [r['feature'] for r in methods] == ['Reflected light'] * 4 + ['Reflected light (disk integration)',
                                                                        'Raman scattering (Pollack approximation)']
     assert [r['paper'] for r in methods] == ['Toon et al. 1989', 'Batalha et al. 2019', 'McKay et al. 1989',
-                                             'Cahoy et al. 2010', 'Pollack et al. 1986']
+                                             'Marley et al. 1999', 'Cahoy et al. 2010', 'Pollack et al. 1986']
     assert any(r['section'] == 'Opacities' and r['function'] == 'H2O' for r in table.rows)
     assert 'href="https://doi.org/10.1029/JD094iD13p16287"' in table._repr_html_()
     assert list(table.table.columns) == ['Section', 'Feature', 'Function', 'Paper', 'DOI']
@@ -427,11 +427,11 @@ def test_output_xarray_references_round_trip(mini_opacity, tmp_path):
 
     #LaTeX tables and paragraph use the same bib keys
     latex = table.to_latex()
-    assert r'Reflected light & \citet{toon1989rapid,batalha19,mckay1989thermal} \\' in latex
+    assert r'Reflected light & \citet{toon1989rapid,batalha19,mckay1989thermal,Marley1999reflected} \\' in latex
     assert r'\label{tab:picaso_methods}' in latex and r'\label{tab:opas}' in latex and 'H2O & \\citet{' in latex
     text = table.acknowledgement()
     assert text.startswith('We computed our models with PICASO v') and r'\citep{batalha19,mukherjee22,Mang2026}' in text
-    assert r'reflected light \citep{toon1989rapid,batalha19,mckay1989thermal}' in text and 'Raman scattering' in text
+    assert r'reflected light \citep{toon1989rapid,batalha19,mckay1989thermal,Marley1999reflected}' in text and 'Raman scattering' in text
     assert r'Table~\ref{tab:opas}' in text
 
     #without an xarray: the inputs class itself

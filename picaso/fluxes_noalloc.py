@@ -303,7 +303,7 @@ class GetReflected1D:
         for i in range(nthreads):
             self.workspace.append(GetReflected1DWorkspace(nlayer))
 
-@cite('10.1029/JD094iD13p16287', '10.3847/1538-4357/ab1b51', '10.1016/0019-1035(89)90160-7', feature='Reflected light')
+@cite('10.1029/JD094iD13p16287', '10.3847/1538-4357/ab1b51', '10.1016/0019-1035(89)90160-7', '10.1086/306881', feature='Reflected light')
 @nb.njit(parallel=True)
 def get_reflected_1d(
     nlevel,
@@ -475,7 +475,7 @@ def get_reflected_1d(
     return reflected.xint_at_top, (reflected.flux_minus_all, reflected.flux_plus_all, reflected.flux_minus_midpt_all, reflected.flux_plus_midpt_all)
 
 # A function that accepts a jitclass cannot be cached.
-@cite('10.1029/JD094iD13p16287', '10.3847/1538-4357/ab1b51', '10.1016/0019-1035(89)90160-7', feature='Reflected light')
+@cite('10.1029/JD094iD13p16287', '10.3847/1538-4357/ab1b51', '10.1016/0019-1035(89)90160-7', '10.1086/306881', feature='Reflected light')
 @nb.njit
 def get_reflected_1d_w(
     wrk,
