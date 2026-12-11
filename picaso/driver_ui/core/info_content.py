@@ -92,7 +92,7 @@ def load_npz(file):
     """Jacobian data from an uploaded .npz with 'wno', 'jacobian' and 'params' arrays."""
     data = np.load(file)
     if not all(key in data for key in ("wno", "jacobian", "params")):
-        raise ValueError("Uploaded file must contain 'wno', 'jacobian', and 'params' keys.")
+        raise ValueError("Uploaded file must contain 'wno', 'jacobian', and 'params' keys")
     return {"wno": data["wno"], "jacobian": data["jacobian"], "params": [str(p) for p in data["params"]]}
 
 

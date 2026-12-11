@@ -39,7 +39,7 @@
       <div class="field">
         <label>Temperatures <span class="unit">[K]</span></label>
         <div class="control">{{ multiselect("temperature", info.temperatures, choices.temperatures) }}
-          <p class="hint">Continuum uses its nearest grid temperature.</p></div>
+          <p class="hint">Continuum uses its nearest grid temperature</p></div>
       </div>
       <div class="field">
         <label>Pressures <span class="unit">[bar]</span></label>
@@ -50,7 +50,7 @@
         <div class="control">
           <input type="number" id="opacity-R" name="R" min="1" step="any" placeholder="native"
                  value="{{ '%g'|format(choices.R) if choices.R else '' }}">
-          <p class="hint">Leave blank to plot at the native resolution.</p>
+          <p class="hint">Leave blank to plot at the native resolution</p>
         </div>
       </div>
       <div class="field">
@@ -74,7 +74,7 @@
         <div class="control">
           <input type="checkbox" id="opacity-show-data" name="show_data" {% if obs.show %}checked{% endif %}
                  hx-post="{{ url_for('opacities.plot') }}" hx-trigger="change" hx-sync="closest form:replace">
-          <p class="hint">Plot observational data above the cross sections.</p>
+          <p class="hint">Plot observational data above the cross sections</p>
         </div>
       </div>
       {# hidden rather than removed when unchecked, so the entries survive toggling the box #}
@@ -110,7 +110,7 @@
 
   <section class="card plot-panel">
     {{ notes(messages) }}
-    {% if figure %}{{ plot(figure, "opacity") }}{% elif not messages %}<p class="hint">Choose species and conditions, then press Plot.</p>{% endif %}
+    {% if figure %}{{ plot(figure, "opacity") }}{% elif not messages %}<p class="hint">Choose species and conditions, then press Plot</p>{% endif %}
   </section>
 </div>
 {% endblock %}

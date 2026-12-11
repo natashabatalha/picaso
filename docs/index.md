@@ -100,6 +100,56 @@ Grid searches and Bayesian retrievals against observed spectra.
 
 ::::
 
+## What's new in v5
+
+**picaso-app** (TOML-driven runs, right from your browser), retrieval framework, 3D transmission spectroscopy, modern docs, and more. {doc}`Learn more <whats_new>`
+
+::::{grid}
+:gutter: 4
+:class-container: feature-row
+
+:::{grid-item}
+:columns: 12 12 4 4
+:class: feature-text
+
+**{fas}`dice` Sample before you fit**
+
+See the profiles your priors allow before you spend any CPU time on a retrieval.
+:::
+
+:::{grid-item}
+:columns: 12 12 8 8
+
+```{image} _static/gifs/sample_priors.gif
+:alt: Sampling retrieval priors in picaso-app
+:class: feature-gif
+```
+:::
+::::
+
+::::{grid}
+:gutter: 4
+:class-container: feature-row feature-flip
+
+:::{grid-item}
+:columns: 12 12 4 4
+:class: feature-text
+
+**{fas}`arrow-pointer` Click a posterior, see the spectrum**
+
+Click anywhere in the corner plot and the model and its χ² redraw on the spot.
+:::
+
+:::{grid-item}
+:columns: 12 12 8 8
+
+```{image} _static/gifs/explore_posterior.gif
+:alt: Exploring a retrieval corner plot in picaso-app
+:class: feature-gif
+```
+:::
+::::
+
 ## Install
 
 ::::{tab-set}
@@ -143,4 +193,5 @@ howto
 theory
 picaso
 community
+whats_new
 ```

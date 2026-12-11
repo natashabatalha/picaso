@@ -151,21 +151,21 @@ RETRIEVAL_CARDS = ("observation_data", "free_parameters", "priors", "sampler", "
 
 class SpectrumBuilder(Builder):
     steps = (
-        Step("setup", "Setup", "opacities and the kind of observation you are modeling.",
+        Step("setup", "Setup", "opacities and the kind of observation you are modeling",
              ("upload", "archive", "optical", "setup"), bookend=True),
         Step("star", "Star", "the host star that lights the planet. Skip it for brown dwarfs and free-floating planets.",
              ("star",), toggle="f-irradiated"),
-        Step("object", "Object", "bulk properties of the planet: mass, radius and gravity.", ("object",)),
-        Step("pt", "P–T", "how temperature changes with pressure, from the deep atmosphere to the top.",
+        Step("object", "Object", "bulk properties of the planet: mass, radius and gravity", ("object",)),
+        Step("pt", "P–T", "how temperature changes with pressure, from the deep atmosphere to the top",
              ("temperature",)),
-        Step("chemistry", "Chemistry", "which molecules are in the atmosphere, and how much of each.", ("chemistry",)),
-        Step("clouds", "Clouds", "condensate layers that block or scatter light.", ("clouds",),
+        Step("chemistry", "Chemistry", "which molecules are in the atmosphere, and how much of each", ("chemistry",)),
+        Step("clouds", "Clouds", "condensate layers that block or scatter light", ("clouds",),
              toggle="f-ui-include_clouds"),
-        Step("spectrum", "Spectrum", "the wavelength range and resolution of the computed spectrum.",
+        Step("spectrum", "Spectrum", "the wavelength range and resolution of the computed spectrum",
              ("geometry", "spectrum")),
-        Step("retrieval", "Retrieval", "fit the model to data: free parameters, priors and sampler.",
+        Step("retrieval", "Retrieval", "fit the model to data: free parameters, priors and sampler",
              ("retrieval",) + RETRIEVAL_CARDS, toggle="f-ui-retrieval"),
-        Step("export", "Export", "download the driver TOML and run this model from Python.",
+        Step("export", "Export", "download the driver TOML and run this model from Python",
              ("configuration",), bookend=True),
     )
     run_step = "spectrum"

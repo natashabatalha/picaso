@@ -127,7 +127,7 @@ class FreeParametersCard(RetrievalCard):
                                         for group, items in groups.items()])
 
     def notes(self, sess):
-        return [("info", "Select which available free parameters you'd like to do a retrieval on.")]
+        return [("info", "Select which available free parameters you'd like to do a retrieval on")]
 
 
 class PriorsCard(RetrievalCard):
@@ -189,7 +189,7 @@ class PriorTestCard(RetrievalCard):
 
     def notes(self, sess):
         return [("info", "Run samples drawn from the prior ranges to visualize the chemistry, pressure-temperature "
-                         "profiles, and spectra they produce.")]
+                         "profiles, and spectra they produce")]
 
 
 CARDS = [RetrievalToggleCard(), ObservationDataCard(), FreeParametersCard(), PriorsCard(), SamplerCard(),
@@ -210,20 +210,30 @@ def check_data(sess, with_reference=False):
     set_messages(sess.results, "observation_data", messages)
 
 
+def _sample_inputs(sess):
+    """Everything the prior samples depend on, to tell whether they are out of date."""
+    return repr((retrieval_base_config(sess), retrieval_priors(sess), sess.ui["nsamples"], sess.ui["include_clouds"]))
+
+
 def sample_priors(sess):
+    inputs = _sample_inputs(sess)
     try:
         configs, profiles = runs.sample_priors(retrieval_base_config(sess), retrieval_priors(sess), sess.ui["nsamples"])
         figures = prior_sample_figures(profiles, include_clouds=sess.ui["include_clouds"])
     except Exception as e:
         set_messages(sess.results, "prior_test", [("error", f"Could not sample the priors: {e}")])
         return
-    sess.results["prior_samples"] = {"configs": configs, "plots": [plotly_plot(f) for f in figures]}
+    sess.results["prior_samples"] = {"configs": configs, "plots": [plotly_plot(f) for f in figures], "inputs": inputs}
 
 
 def sample_spectra(sess):
+    # priors (or the model) changed since the last "Sample priors": draw new samples first
     samples = sess.results.get("prior_samples")
-    if samples is None:
-        return
+    if samples is None or samples.get("inputs") != _sample_inputs(sess):
+        sample_priors(sess)
+        samples = sess.results.get("prior_samples")
+        if samples is None or samples.get("inputs") != _sample_inputs(sess):
+            return  # sampling failed; sample_priors showed the error
     try:
         warnings, fig = runs.prior_sample_spectra(samples["configs"], retrieval_base_config(sess), wave_range(sess))
     except Exception as e:

@@ -31,3 +31,17 @@ html[data-theme="dark"] img[src$="phases.png"] {
   /* the full-phase disk is dark purple; a faint glow keeps it visible */
   filter: drop-shadow(0 0 1.5px rgba(255, 255, 255, 0.35));
 }
+
+/* Landing "What's new": text beside a large GIF, alternating sides on wide screens */
+.feature-row { margin: 1.5rem 0 2.5rem; }
+.feature-text { display: flex; flex-direction: column; justify-content: center; }
+.feature-text strong { font-size: 1.15rem; }
+img.feature-gif {
+  width: 100%;
+  border-radius: 0.75rem;
+  border: 1px solid var(--pst-color-border);
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.08);
+}
+@media (min-width: 768px) {
+  .feature-flip .feature-text { order: 2; }
+}

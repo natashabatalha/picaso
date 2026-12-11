@@ -305,6 +305,8 @@ main.home { max-width: none; padding: 16px 16px 64px; }
   display: flex; flex-direction: column; align-items: flex-start; gap: 20px;
 }
 .form-section form { margin-top: 20px; }
+/* a button wrapped in its own form (e.g. Compute Jacobian) lines up with the links beside it */
+.form-section .button-row form { margin-top: 0; }
 .form-section .subsection { width: 100%; min-width: 0; margin: 4px 0 0; padding: 0; border: 0; }
 .form-section .subsection legend { margin-bottom: 16px; padding: 0; font-size: 16px; line-height: 24px; font-weight: 500; }
 /* inputs opened by the checkbox just above them (an accordion): indented under it, sliding open when shown */
@@ -475,13 +477,27 @@ main.wide { max-width: 1500px; }
 /* ---------- load a planet ---------- */
 .planets-layout { margin-top: 24px; }
 .table-scroll { overflow-x: auto; }
+/* Every column has a set width, so spare room is shared in proportion (the data columns stay equal) and a
+   narrow window scrolls sideways instead of squeezing. "Load into" is as narrow as its buttons. */
 .planet-table { border-collapse: collapse; width: 100%; font-size: 14px; }
+.planet-table .col-planet { width: 10em; }
+.planet-table .col-data { width: 5.5em; }
+.planet-table .col-load { width: 1px; }
+.planet-table tbody td:first-of-type { overflow-wrap: anywhere; }
+.sort-button {
+  display: inline; padding: 0; border: 0; background: none;
+  color: inherit; font: inherit; text-align: left; cursor: pointer;
+}
+.sort-button::after { content: " \21C5"; opacity: 0.35; }
+th[aria-sort="ascending"] .sort-button::after { content: " \25B2"; opacity: 1; color: var(--accent); }
+th[aria-sort="descending"] .sort-button::after { content: " \25BC"; opacity: 1; color: var(--accent); }
+.sort-button:hover, .sort-button:focus-visible { color: var(--text); }
 .planet-table th, .planet-table td { padding: 6px 12px 6px 0; text-align: left; vertical-align: middle; border-bottom: 1px solid var(--border); }
 .planet-table thead th { color: var(--muted); font-weight: 600; vertical-align: bottom; }
 .planet-table tbody th { white-space: nowrap; font-weight: 600; }
 .planet-table td { font-variant-numeric: tabular-nums; }
 .planet-actions { display: flex; gap: 6px; }
-.planet-actions .button { height: 32px; padding: 0 14px; }
+.planet-actions .button { height: 32px; padding: 0 14px; white-space: nowrap; }
 .radio-row { display: flex; gap: 4px 16px; flex-wrap: wrap; }
 .radio-row label { white-space: nowrap; }
 

@@ -85,7 +85,7 @@ function setCornerLabel(el, i, label) {
   fetch(el.closest(".corner").dataset.labelUrl, {
     method: "POST", headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ param: meta.params[i], label }),
-  }).then((response) => { if (!response.ok) showError(`Could not save the label (${response.status}).`); })
+  }).then((response) => { if (!response.ok) showError(`Could not save the label (${response.status})`); })
     .catch(() => showError("Could not reach the server. Is it still running?"));
 }
 
