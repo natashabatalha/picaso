@@ -3,6 +3,14 @@ API Reference
 
 Auto-generated documentation for every public module. Most users start from ``picaso.justdoit`` (imported as ``jdi`` in the tutorials) and ``picaso.justplotit`` (``jpi``).
 
+picaso\.analyze module
+----------------------
+
+.. automodule:: picaso.analyze
+    :members:
+    :undoc-members:
+    :show-inheritance:
+
 picaso\.atmsetup module
 -----------------------
 
@@ -19,10 +27,34 @@ picaso\.build\_3d\_input module
     :undoc-members:
     :show-inheritance:
 
+picaso\.climate module
+----------------------
+
+.. automodule:: picaso.climate
+    :members:
+    :undoc-members:
+    :show-inheritance:
+
+picaso\.deq\_chem module
+------------------------
+
+.. automodule:: picaso.deq_chem
+    :members:
+    :undoc-members:
+    :show-inheritance:
+
 picaso\.disco module
 --------------------
 
 .. automodule:: picaso.disco
+    :members:
+    :undoc-members:
+    :show-inheritance:
+
+picaso\.driver module
+---------------------
+
+.. automodule:: picaso.driver
     :members:
     :undoc-members:
     :show-inheritance:
@@ -39,6 +71,14 @@ picaso\.fluxes module
 ---------------------
 
 .. automodule:: picaso.fluxes
+    :members:
+    :undoc-members:
+    :show-inheritance:
+
+picaso\.fluxes\_noalloc module
+------------------------------
+
+.. automodule:: picaso.fluxes_noalloc
     :members:
     :undoc-members:
     :show-inheritance:
@@ -90,7 +130,23 @@ picaso\.parameterizations module
     :members:
     :undoc-members:
     :show-inheritance:
-    
+
+picaso\.references module
+-------------------------
+
+.. automodule:: picaso.references
+    :members:
+    :undoc-members:
+    :show-inheritance:
+
+picaso\.sonora module
+---------------------
+
+.. automodule:: picaso.sonora
+    :members:
+    :undoc-members:
+    :show-inheritance:
+
 picaso\.wavelength module
 -------------------------
 

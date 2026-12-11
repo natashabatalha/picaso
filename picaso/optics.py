@@ -21,6 +21,7 @@ import sqlite3
 import h5py
 import math
 from scipy.io import FortranFile
+from .references import cite
 
 __refdata__ = os.environ.get('picaso_refdata')
 
@@ -894,6 +895,7 @@ def compute_opacity_legacy(atmosphere, opacityclass, ngauss=1, stream=2, delta_e
                 W0_no_raman, 0*COSB)          #W0_no_raman is used for thermal calculations only 
 
 
+@cite('10.1016/0019-1035(86)90147-8', '10.3847/0004-637X/832/1/30', feature='Raman scattering')
 @jit(nopython=True, cache=True)
 def compute_raman(nwno, nlayer, wno, stellar_shifts, tlayer, cross_sections, j_initial, deltanu):
     """
@@ -984,6 +986,7 @@ def bin_star(wno_new,wno_old, Fp):
     return Fint
 
 
+@cite('10.3847/0004-637X/832/1/30', feature='Raman scattering')
 @jit(nopython=True, cache=True)
 def partition_function(j, T):
     """
@@ -1029,6 +1032,7 @@ def partition_sum(T):
         Z += partition_function(j,T)
     return Z
 
+@cite('10.3847/0004-637X/832/1/30', feature='Raman scattering')
 @jit(nopython=True, cache=True)
 def j_fraction(j,T):
     """
@@ -1044,6 +1048,7 @@ def j_fraction(j,T):
     return partition_function(j,T)/partition_sum(T)
 
 #@jit(nopython=True, cache=True)
+@cite('10.1016/0019-1035(86)90147-8', feature='Raman scattering (Pollack approximation)')
 def raman_pollack(nlayer,wave):
     """
     Mystery raman scattering. Couldn't figure out where it came from.. so discontinuing. 
@@ -1622,6 +1627,7 @@ class RetrieveCKs():
         self.molecular_opa = ln_kappa*6.02214086e+23  #avogadro constant!        
       
     
+    @cite('10.1051/0004-6361/201629322', '10.1088/0004-637X/813/1/47', feature='Opacity mixing (correlated-k, on the fly)')
     def mix_my_opacities_gasesfly(self, atmosphere,exclude_mol=1):
         """
         Top Function to perform "on-the-fly" mixing and then interpolating of 5 opacity sources from Amundsen et al. (2017)

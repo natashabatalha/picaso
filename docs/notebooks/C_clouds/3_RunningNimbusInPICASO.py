@@ -21,7 +21,14 @@
 #
 # **Virga vs Nimubs?**
 #
-# In short: Virga assumes the condensing gas is in phase equilibrium and uses a log-normal particle-size distribution set by `sig` and `fsed`, while Nimbus computes nucleation and accretion rates with single-size particles, which costs ~10–20 s per run compared with ~1 s for Virga ([Kiefer et al. 2026](https://arxiv.org/abs/2603.13167), Sec. II). So in short Nimbus offers more physics at a computational cost of around ~10x Virga.
+# In short: Virga assumes the condensing gas is in phase equilibrium and uses a log-normal particle-size distribution set by `sig` and `fsed`, while Nimbus computes nucleation and accretion rates with single-size particles, which costs ~10–20 s per run compared with ~1 s for Virga ([Kiefer et al. 2026](https://doi.org/10.3847/1538-4357/ae5101), Sec. II). So in short Nimbus offers more physics at a computational cost of around ~10x Virga.
+#
+# **How to cite:** if you use Nimbus through PICASO, please cite Kiefer et al. 2026 ([doi:10.3847/1538-4357/ae5101](https://doi.org/10.3847/1538-4357/ae5101)) along with PICASO. `inputs.nimbus` carries this citation, so you can always look it up from the code (see the [References tutorial](https://natashabatalha.github.io/picaso/notebooks/References.html)):
+#
+# ```python
+# from picaso.references import get_citations
+# get_citations('picaso.justdoit.inputs.nimbus')
+# ```
 #
 # What you will learn:
 #

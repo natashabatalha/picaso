@@ -146,25 +146,22 @@ pressure_bobcat,temp_bobcat = np.loadtxt(jdi.os.path.join(
 pressure_elfowl,temp_elfowl = np.loadtxt(f"profilegrid_kz_1d9_qt_onfly_400_grav_1000_mh_+0.0_cto_1.0.dat",
                                 usecols=[1,2],unpack=True, skiprows = 1)
 
-plt.figure(figsize=(10,8))
-plt.ylabel("Pressure [Bars]")
-plt.xlabel('Temperature [K]')
-plt.xlim(0,max(out['temperature'])+50)
-plt.ylim(3e3,1e-3)
+profiles = [{'pressure': pressure_bobcat, 'temperature': temp_bobcat},
+            {'pressure': pressure_elfowl, 'temperature': temp_elfowl},
+            out,
+            {'pressure': kcl_cond_p, 'temperature': kcl_cond_t},
+            {'pressure': na2s_cond_p, 'temperature': na2s_cond_t},
+            {'pressure': mns_cond_p, 'temperature': mns_cond_t},
+            {'pressure': zns_cond_p, 'temperature': zns_cond_t},
+            {'pressure': cr_cond_p, 'temperature': cr_cond_t}]
 
-plt.semilogy(temp_bobcat,pressure_bobcat,color="k",linestyle="--",linewidth=3,label="Sonora Bobcat")
-plt.semilogy(temp_elfowl,pressure_elfowl,color='r',linewidth=3, label="Sonora Elf Owl")
-plt.semilogy(out['temperature'],out['pressure'],label="Our Cloudy Run")
-
-plt.plot(kcl_cond_t,kcl_cond_p, color ='gray', label = 'KCl Condensation Curve')
-plt.plot(na2s_cond_t,na2s_cond_p, color ='orange', label = 'Na2S Condensation Curve')
-plt.plot(mns_cond_t,mns_cond_p, color ='purple', label = 'MnS Condensation Curve')
-plt.plot(zns_cond_t,zns_cond_p, color ='green', label = 'ZnS Condensation Curve')
-plt.plot(cr_cond_t,cr_cond_p, color ='blue', label = 'Cr Condensation Curve')
-
-plt.legend()
-plt.tight_layout()
-plt.show()
+jpi.pt(profiles,
+       legend=['Sonora Bobcat', 'Sonora Elf Owl', 'Our Cloudy Run', 'KCl Condensation Curve',
+               'Na2S Condensation Curve', 'MnS Condensation Curve', 'ZnS Condensation Curve',
+               'Cr Condensation Curve'],
+       colors=['black', 'red', 'royalblue', 'gray', 'orange', 'purple', 'green', 'blue'],
+       line_dash=['dashed', 'solid', 'solid'] + ['dotted']*5, backend='plotly',
+       x_range=[0, max(out['temperature'])+50], y_range=[3e3, 1e-3], width=800, height=600)
 
 # %%
 # once again we can do a quick sanity check to make sure a cloud is present

@@ -376,12 +376,18 @@ for i in go.cloud_options:#running everything except userfile since the pressure
     test1 = go.run(driver_dict =config)
 
 # %% [markdown]
-# ## Automated Citation Tracking System
+# ## What should I cite?
 #
-# You can see what citations are associated with the temperature, chemistry, and or cloud functions you use:
+# You can see the papers for everything your config will run (the radiative transfer for your `observation_type`, and the temperature, chemistry and cloud parameterizations) before running anything. `display_references` shows which paper goes with which part of the model, with a link to each DOI:
 # %%
 config = go.load_template_config()
 config['temperature']['profile']='zj23'
+refs = go.display_references(driver_dict=config)
+refs
+
+# %% [markdown]
+# Write them to a `.bib` file with `refs.to_bib('my_references.bib')`. `go.references` returns the same information as a plain dictionary of DOIs (handy for saving in a TOML file). See the [References tutorial](https://natashabatalha.github.io/picaso/notebooks/References.html) for the references of a model you have already run, including the opacity line lists.
+# %%
 go.references(driver_dict=config)
 
 # %% [markdown]

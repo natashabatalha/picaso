@@ -1,57 +1,176 @@
-{"opacities":
-    {
-         "C2H2" :  "hitran2012",
-         "C2H4" : "hitran2012",
-         "C2H6" : "hitran2012" ,
-         "CH4" :  ["yurchenko13vibrational", "yurchenko_2014", "Hargreaves2020ch4"] ,
-         "CO" :  ["HITEMP2010","HITRAN2016","li15rovibrational"],
-         "CO2" :  "HUANG2014reliable",
-         "CrH" :  "Burrows02_CrH",
-         "Fe" :  ["Ryabchikova2015","oBrian1991Fe","Fuhr1988Fe", "Bard1991Fe","Bard1994Fe"] ,
-         "FeH" :  ["Dulick2003FeH", "Hargreaves2010FeH"] ,
-         "H2" : "HITRAN2016" ,
-         "H3+" :  "Mizus2017H3p",
-         "H2--H2" : ["Saumon12","Lenzuni1991h2h2" ],
-         "H2--He" :  "Saumon12" ,
-         "H2--N2" :  "Saumon12" ,
-         "H2--CH4" :  "Saumon12" ,
-         "H2--H" :  "Saumon12" ,
-         "H2-"  :  "bell1980free",
-         "H-bf" :  "John1988H",
-         "H-ff" :  "Bell1987Hff",
-         "H2O" :  "Polyansky2018H2O",
-         "H2S" :  "azzam16exomol",
-         "HCN" :  ["Harris2006hcn","Barber2014HCN","hitran2020"],
-         "LiCl" :  "Bittner2018Lis",
-         "LiF" :  "Bittner2018Lis",
-         "LiH" : "Coppola2011LiH" ,
-         "MgH" : ["Yadin2012MgH","GharibNezhad2013MgH","GharibNezhad2021"],
-         "N2" :  "hitran2012",
-         "NH3" :  ["Coles2019NH3","ExoMol15NH3"] ,
-         "OCS" :  "HITRAN2016",
-         "PH3" : "sousa14exomol" ,
-         "SiO" :  "Barton2013SiO" ,
-         "SO2" :  "underwood2016exomol" ,
-         "TiO" : ["McKemmish2019TiO" ,"GharibNezhad2021"],
-         "VO" :   ["McKemmish16" , "GharibNezhad2021"],
-         "Li" :  ["Ryabchikova2015","Allard2007AA", "Allard2007EPJD","Allard2016","Allard2019"],
-         "Na" :  ["Ryabchikova2015","Allard2007AA", "Allard2007EPJD","Allard2016","Allard2019"],
-         "K" :  ["Ryabchikova2015","Allard2007AA", "Allard2007EPJD","Allard2016","Allard2019"],
-         "Rb" :  ["Ryabchikova2015","Allard2007AA", "Allard2007EPJD","Allard2016","Allard2019"],
-         "Cs" :  ["Ryabchikova2015","Allard2007AA", "Allard2007EPJD","Allard2016","Allard2019"]
+{
+    "opacities": {
+        "C2H2": "hitran2012",
+        "C2H4": "hitran2012",
+        "C2H6": "hitran2012",
+        "CH4": [
+            "yurchenko13vibrational",
+            "yurchenko_2014",
+            "Hargreaves2020ch4"
+        ],
+        "CO": [
+            "HITEMP2010",
+            "HITRAN2016",
+            "li15rovibrational"
+        ],
+        "CO2": "HUANG2014reliable",
+        "CrH": "Burrows02_CrH",
+        "Fe": [
+            "Ryabchikova2015",
+            "oBrian1991Fe",
+            "Fuhr1988Fe",
+            "Bard1991Fe",
+            "Bard1994Fe"
+        ],
+        "FeH": [
+            "Dulick2003FeH",
+            "Hargreaves2010FeH"
+        ],
+        "H2": "HITRAN2016",
+        "H3+": "Mizus2017H3p",
+        "H2--H2": [
+            "Saumon12",
+            "Lenzuni1991h2h2"
+        ],
+        "H2--He": "Saumon12",
+        "H2--N2": "Saumon12",
+        "H2--CH4": "Saumon12",
+        "H2--H": "Saumon12",
+        "H2-": "bell1980free",
+        "H-bf": "John1988H",
+        "H-ff": "Bell1987Hff",
+        "H2O": "Polyansky2018H2O",
+        "H2S": "azzam16exomol",
+        "HCN": [
+            "Harris2006hcn",
+            "Barber2014HCN",
+            "hitran2020"
+        ],
+        "LiCl": "Bittner2018Lis",
+        "LiF": "Bittner2018Lis",
+        "LiH": "Coppola2011LiH",
+        "MgH": [
+            "Yadin2012MgH",
+            "GharibNezhad2013MgH",
+            "GharibNezhad2021"
+        ],
+        "N2": "hitran2012",
+        "NH3": [
+            "Coles2019NH3",
+            "ExoMol15NH3"
+        ],
+        "OCS": "HITRAN2016",
+        "PH3": "sousa14exomol",
+        "SiO": "Barton2013SiO",
+        "SO2": "underwood2016exomol",
+        "TiO": [
+            "McKemmish2019TiO",
+            "GharibNezhad2021"
+        ],
+        "VO": [
+            "McKemmish16",
+            "GharibNezhad2021"
+        ],
+        "Li": [
+            "Ryabchikova2015",
+            "Allard2007AA",
+            "Allard2007EPJD",
+            "Allard2016",
+            "Allard2019"
+        ],
+        "Na": [
+            "Ryabchikova2015",
+            "Allard2007AA",
+            "Allard2007EPJD",
+            "Allard2016",
+            "Allard2019"
+        ],
+        "K": [
+            "Ryabchikova2015",
+            "Allard2007AA",
+            "Allard2007EPJD",
+            "Allard2016",
+            "Allard2019"
+        ],
+        "Rb": [
+            "Ryabchikova2015",
+            "Allard2007AA",
+            "Allard2007EPJD",
+            "Allard2016",
+            "Allard2019"
+        ],
+        "Cs": [
+            "Ryabchikova2015",
+            "Allard2007AA",
+            "Allard2007EPJD",
+            "Allard2016",
+            "Allard2019"
+        ]
     },
-"methods":
-    {"radiative transfer":"toon1989rapid", 
-     "original code":["mckay1989thermal","marley1999thermal","fortney2005comp","cahoy2010exoplanet"]
+    "always_cite": {
+        "_comment": "Cited for every PICASO model, one paper per integer version of the code (there was no PICASO 2). {version: DOI}. Keys starting with _ are not versions.",
+        "PICASO 1": "10.3847/1538-4357/ab1b51",
+        "PICASO 3": "10.3847/1538-4357/ac9f48",
+        "PICASO 4": "10.3847/1538-4357/ae47ff"
     },
-"current":{
-    "1d spectroscopy":"batalha19",
-    "retrievals":"mukherjee20",
-    "3d spectroscopy":"Adams2022ApJ",
-    "phase curves":"Robbins2022ApJ",
-    "climate chemeq":"mukherjee22",
-    "climate diseq":"Mukherjee2024",
-    "virga clouds":"Rooney2022ApJ",
-    "grid search":"JWSTERS_FirstLook"
-}
+    "specific_functions": {
+        "_comment": "@cite DOIs, vetted. {qualified function name: {paper: DOI}}. Every @cite in picaso must be listed here with the same DOIs (tests/test_references.py). Keys starting with _ are not functions.",
+        "picaso.fluxes.get_reflected_1d": {"Toon et al. 1989": "10.1029/JD094iD13p16287", "Batalha et al. 2019": "10.3847/1538-4357/ab1b51", "McKay et al. 1989": "10.1016/0019-1035(89)90160-7"},
+        "picaso.fluxes.get_thermal_1d": {"Toon et al. 1989": "10.1029/JD094iD13p16287", "Batalha et al. 2019": "10.3847/1538-4357/ab1b51", "Marley & McKay 1999": "10.1006/icar.1998.6071"},
+        "picaso.fluxes_noalloc.get_reflected_1d": {"Toon et al. 1989": "10.1029/JD094iD13p16287", "Batalha et al. 2019": "10.3847/1538-4357/ab1b51", "McKay et al. 1989": "10.1016/0019-1035(89)90160-7"},
+        "picaso.fluxes_noalloc.get_reflected_1d_w": {"Toon et al. 1989": "10.1029/JD094iD13p16287", "Batalha et al. 2019": "10.3847/1538-4357/ab1b51", "McKay et al. 1989": "10.1016/0019-1035(89)90160-7"},
+        "picaso.disco.compress_disco": {"Cahoy et al. 2010": "10.1088/0004-637X/724/1/189"},
+        "picaso.fluxes.get_transit_1d": {"Brown 2001": "10.1086/320950"},
+        "picaso.fluxes.get_reflected_SH": {"Rooney et al. 2023 (SH I, reflected)": "10.3847/1538-4357/acca79"},
+        "picaso.fluxes.get_thermal_SH": {"Rooney et al. 2024 (SH II, thermal)": "10.3847/1538-4357/ad05c5"},
+        "picaso.fluxes.get_reflected_3d": {"Toon et al. 1989": "10.1029/JD094iD13p16287", "Adams et al. 2022": "10.3847/1538-4357/ac3d32"},
+        "picaso.fluxes.get_thermal_3d": {"Toon et al. 1989": "10.1029/JD094iD13p16287", "Robbins-Blanch et al. 2022": "10.3847/1538-4357/ac658c"},
+        "picaso.fluxes.get_transit_3d": {"MacDonald & Lewis 2022 (TRIDENT)": "10.3847/1538-4357/ac47fe"},
+        "picaso.justdoit.inputs.phase_curve": {"Robbins-Blanch et al. 2022": "10.3847/1538-4357/ac658c"},
+        "picaso.justdoit.inputs.bond_albedo": {"Cahoy et al. 2010": "10.1088/0004-637X/724/1/189"},
+        "picaso.justdoit._phase_integral": {"Cahoy et al. 2010": "10.1088/0004-637X/724/1/189"},
+        "picaso.justdoit._flux_weighted_albedo": {"Batalha et al. 2019": "10.3847/1538-4357/ab1b51", "Cahoy et al. 2010": "10.1088/0004-637X/724/1/189"},
+        "picaso.disco.get_phase_quadrature": {"Cahoy et al. 2010": "10.1088/0004-637X/724/1/189"},
+        "picaso.justdoit.inputs.climate": {"Mukherjee et al. 2023 (PICASO 3.0)": "10.3847/1538-4357/ac9f48", "Mang et al. 2026 (PICASO 4.0)": "10.3847/1538-4357/ae47ff"},
+        "picaso.climate.update_quench_levels": {"Zahnle & Marley 2014": "10.1088/0004-637X/797/1/41", "Mukherjee et al. 2024 (Sonora Elf Owl)": "10.3847/1538-4357/ad18c2", "Wogan et al. 2025 (Sonora V, CO2 fix)": "10.3847/2515-5172/add407"},
+        "picaso.deq_chem.get_quench_levels": {"Zahnle & Marley 2014": "10.1088/0004-637X/797/1/41"},
+        "picaso.justdoit.inputs.adjust_quench_chemistry": {"Zahnle & Marley 2014": "10.1088/0004-637X/797/1/41", "Wogan et al. 2025 (Sonora V, CO2 fix)": "10.3847/2515-5172/add407"},
+        "picaso.deq_chem.mix_all_gases": {"Amundsen et al. 2017": "10.1051/0004-6361/201629322", "Molliere et al. 2015": "10.1088/0004-637X/813/1/47"},
+        "picaso.deq_chem.mix_all_gases_gasesfly": {"Amundsen et al. 2017": "10.1051/0004-6361/201629322", "Molliere et al. 2015": "10.1088/0004-637X/813/1/47"},
+        "picaso.deq_chem.mix_2_gases": {"Amundsen et al. 2017": "10.1051/0004-6361/201629322", "Molliere et al. 2015": "10.1088/0004-637X/813/1/47"},
+        "picaso.optics.RetrieveCKs.mix_my_opacities_gasesfly": {"Amundsen et al. 2017": "10.1051/0004-6361/201629322", "Molliere et al. 2015": "10.1088/0004-637X/813/1/47"},
+        "picaso.justdoit.inputs.chemeq_visscher_2121": {"Marley et al. 2021 (Sonora Bobcat)": "10.3847/1538-4357/ac141d", "Mang et al. 2026 (PICASO 4.0)": "10.3847/1538-4357/ae47ff"},
+        "picaso.justdoit.inputs.chemeq_visscher_1060": {"Marley et al. 2021 (Sonora Bobcat)": "10.3847/1538-4357/ac141d"},
+        "picaso.justdoit.inputs.chemeq_on_the_fly": {"Wogan et al. 2025 (Photochem)": "10.3847/PSJ/ae0e1c"},
+        "picaso.justdoit.inputs.tlse": {"Rackham et al. 2018 (TLSE)": "10.3847/1538-4357/aaa08c"},
+        "picaso.justdoit.inputs.virga": {"Batalha et al. 2026 (Virga)": "10.3847/1538-3881/ae29e5"},
+        "picaso.justdoit.inputs.nimbus": {"Kiefer et al. 2026 (Nimbus)": "10.3847/1538-4357/ae5101"},
+        "picaso.parameterizations.Parameterize.cloud_flex_fsed": {"Batalha et al. 2026 (Virga)": "10.3847/1538-3881/ae29e5"},
+        "picaso.justdoit.inputs.guillot_pt": {"Guillot 2010": "10.1051/0004-6361/200913396"},
+        "picaso.sonora.read_diamondback_pt": {"Morley et al. 2024 (Sonora Diamondback)": "10.3847/1538-4357/ad71d5"},
+        "picaso.sonora.read_diamondback_cld": {"Morley et al. 2024 (Sonora Diamondback)": "10.3847/1538-4357/ad71d5"},
+        "picaso.optics.raman_pollack": {"Pollack et al. 1986": "10.1016/0019-1035(86)90147-8"},
+        "picaso.optics.compute_raman": {"Pollack et al. 1986": "10.1016/0019-1035(86)90147-8", "Oklopcic et al. 2016": "10.3847/0004-637X/832/1/30"},
+        "picaso.optics.partition_function": {"Oklopcic et al. 2016": "10.3847/0004-637X/832/1/30"},
+        "picaso.optics.j_fraction": {"Oklopcic et al. 2016": "10.3847/0004-637X/832/1/30"},
+        "picaso.driver.run_dynesty": {"Speagle 2020 (dynesty)": "10.1093/mnras/staa278"},
+        "picaso.driver.run_ultranest": {"Buchner 2021 (UltraNest)": "10.21105/joss.03001"},
+        "picaso.driver.run_nautilus": {"Lange 2023 (nautilus)": "10.1093/mnras/stad2441"},
+        "picaso.analyze.sigma": {"Trotta 2008": "10.1080/00107510802066753"},
+        "picaso.justplotit.thermal_contribution": {"Lothringer et al. 2018": "10.3847/1538-4357/aadd9e"},
+        "picaso.justplotit.Analyzer.thermal_contribution": {"Lothringer et al. 2018": "10.3847/1538-4357/aadd9e"},
+        "picaso.analyze.GridFitter": {"JWST-TEC ERS Team 2023": "10.1038/s41586-022-05269-w"},
+        "picaso.parameterizations.Parameterize.cloud_virga": {"Batalha et al. 2026 (Virga)": "10.3847/1538-3881/ae29e5"},
+        "picaso.parameterizations.Parameterize.cloud_brewster_mie": {"Burningham et al. 2021": "10.1093/mnras/stab1361"},
+        "picaso.parameterizations.Parameterize.cloud_brewster_grey": {"Burningham et al. 2021": "10.1093/mnras/stab1361"},
+        "picaso.parameterizations.Parameterize.cloud_hard_grey": {"Batalha et al. 2019": "10.3847/1538-4357/ab1b51"},
+        "picaso.parameterizations.Parameterize.chem_free": {"Rowland et al. 2023": "10.3847/1538-4357/acbb07"},
+        "picaso.parameterizations.Parameterize.chem_visscher": {"Marley et al. 2021 (Sonora Bobcat)": "10.3847/1538-4357/ac141d"},
+        "picaso.parameterizations.Parameterize.chem_chemeq_on_the_fly": {"Wogan et al. 2025 (Photochem)": "10.3847/PSJ/ae0e1c"},
+        "picaso.parameterizations.Parameterize.pt_madhu_seager_09_noinversion": {"Madhusudhan & Seager 2009": "10.1088/0004-637X/707/1/24"},
+        "picaso.parameterizations.Parameterize.pt_madhu_seager_09_inversion": {"Madhusudhan & Seager 2009": "10.1088/0004-637X/707/1/24"},
+        "picaso.parameterizations.Parameterize.pt_knots": {"Line et al. 2015": "10.1088/0004-637X/807/2/183"},
+        "picaso.parameterizations.Parameterize.pt_zj23": {"Zhang et al. 2023": "10.3847/1538-3881/acf768"},
+        "picaso.parameterizations.Parameterize.pt_guillot": {"Guillot 2010": "10.1051/0004-6361/200913396"}
+    }
 }

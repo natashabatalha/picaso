@@ -111,19 +111,11 @@ benchmark.columns = ['level', 'pressure', 'temperature', 'x1', 'x2', 'x3', 'x4',
 pressure_bobcat,temp_bobcat = np.loadtxt(jdi.os.path.join(
                             sonora_profile_db,f"t{teff}g{grav}nc_m0.0.cmp.gz"),
                             usecols=[1,2],unpack=True, skiprows = 1)
-plt.figure(figsize=(8,6))
-plt.ylabel("Pressure [Bars]")
-plt.xlabel('Temperature [K]')
-plt.xlim(0,max(out['temperature'])+50)
-plt.ylim(3e3,1e-3)
+bobcat = {'pressure': pressure_bobcat, 'temperature': temp_bobcat}
 
-plt.semilogy(temp_bobcat,pressure_bobcat,color="k",linestyle="--",label="Sonora Bobcat")
-plt.semilogy(benchmark['temperature'],benchmark['pressure'],color="r",linestyle="--",label="Morley 2014")
-plt.semilogy(out['temperature'],out['pressure'],label="Our PICASO Run")
-
-plt.legend()
-plt.tight_layout()
-plt.show()
+jpi.pt([bobcat, benchmark, out], legend=['Sonora Bobcat', 'Morley 2014', 'Our PICASO Run'],
+       colors=['black', 'red', 'royalblue'], line_dash=['dashed', 'dashed', 'solid'], backend='plotly',
+       x_range=[0, max(out['temperature'])+50], y_range=[3e3, 1e-3], width=700, height=500)
 
 # %% [markdown]
 # When you generate these models, remember that because you artificially injected energy into the atmosphere, the profile will be **warmer** than the desired effective temperature that you set for the object. You might also notice here that there are the slightest difference in the PT profile between our model and the Morley 2014 model, we're not worried about this since we ran a 91 level model compared to their 60 level model.
@@ -202,20 +194,8 @@ cl_run.energy_injection(inject_energy = True, inject_beam = True, beam_profile =
 out = cl_run.climate(opacity_ck, save_all_profiles=True,with_spec=True)
 
 # %%
-pressure_bobcat,temp_bobcat = np.loadtxt(jdi.os.path.join(
-                            sonora_profile_db,f"t{teff}g{grav}nc_m0.0.cmp.gz"),
-                            usecols=[1,2],unpack=True, skiprows = 1)
-plt.figure(figsize=(8,6))
-plt.ylabel("Pressure [Bars]")
-plt.xlabel('Temperature [K]')
-plt.xlim(0,max(out['temperature'])+50)
-plt.ylim(3e3,1e-3)
-
-plt.semilogy(temp_bobcat,pressure_bobcat,color="k",linestyle="--",label="Sonora Bobcat")
-plt.semilogy(out['temperature'],out['pressure'],label="Our PICASO Run")
-
-plt.legend()
-plt.tight_layout()
-plt.show()
+jpi.pt([bobcat, out], legend=['Sonora Bobcat', 'Our PICASO Run'],
+       colors=['black', 'royalblue'], line_dash=['dashed', 'solid'], backend='plotly',
+       x_range=[0, max(out['temperature'])+50], y_range=[3e3, 1e-3], width=700, height=500)
 
 # %%

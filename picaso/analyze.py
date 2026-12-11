@@ -21,12 +21,14 @@ from .justdoit import inputs, opannection, mean_regrid, u, input_xarray, copy
 
 from bokeh.palettes import Cividis
 from multiprocessing import Pool
+from .references import cite
 
 #these are all acceptable input meta data attributes that can GridFitter will look for 
 possible_params = {'planet_params': ['logmh','rp','mp','tint', 'heat_redis','p_reference','logkzz','kzz','mh','cto','p_quench','rainout','teff','logg','gravity','m_length'],
                    'stellar_params' : ['rs','logg','steff','feh','ms'],
                    'cld_params': ['opd','ssa','asy','p_cloud','haze_eff','fsed']}
 
+@cite('10.1038/s41586-022-05269-w', feature='Grid fitting')
 class GridFitter(): 
     """
     Top level grid fitter
@@ -1424,6 +1426,7 @@ def plot_atmosphere(location,bf_filename,gas_names=None,fig=None,ax=None,linesty
 
 
 #equations in Trotta 2008
+@cite('10.1080/00107510802066753', feature='Model comparison (Bayesian evidence)')
 def sigma(lnz1,lnz2):
     """ 
     Author: Mike Line (mrline@asu.edu)

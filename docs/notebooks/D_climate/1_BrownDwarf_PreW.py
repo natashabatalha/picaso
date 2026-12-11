@@ -45,8 +45,6 @@ warnings.filterwarnings('ignore')
 jpi.output_notebook()
 import astropy.units as u
 import numpy as np
-import matplotlib.pyplot as plt
-# %matplotlib inline
 
 # %% [markdown]
 # ## What does a climate model solve for?
@@ -256,11 +254,20 @@ out = cl_run.climate(opacity_ck, save_all_profiles=True, with_spec=True)
 # ## `xarray` model storage
 #
 
+# %% [markdown]
+# `get_method_references=True` and `get_opa_references=True` also save the papers to cite for this model in the xarray (see the [References tutorial](https://natashabatalha.github.io/picaso/notebooks/References.html)).
+
 # %%
-preserve_clima = jdi.output_xarray(out, cl_run)
+preserve_clima = jdi.output_xarray(out, cl_run, get_method_references=True, get_opa_references=True)
 
 # %%
 preserve_clima
+
+# %% [markdown]
+# ### What should I cite for this climate model?
+
+# %%
+jdi.display_references(preserve_clima)
 
 # %% [markdown]
 # ## Benchmark with Sonora Bobcat
@@ -270,24 +277,11 @@ pressure_bobcat,temp_bobcat = np.loadtxt(jdi.os.path.join(
                             sonora_profile_db,f"t{teff}g{grav}nc_m0.0.cmp.gz"),
                             usecols=[1,2],unpack=True, skiprows = 1)
 
-plt.figure(figsize=(10,10))
-plt.ylabel("Pressure [Bars]", fontsize=25)
-plt.xlabel('Temperature [K]', fontsize=25)
-plt.ylim(500,1e-4)
-plt.xlim(200,3000)
+bobcat = {'pressure': pressure_bobcat, 'temperature': temp_bobcat}
 
-plt.semilogy(out['temperature'],out['pressure'],color="r",linewidth=3,label="Our Run")
-
-plt.semilogy(temp_bobcat,pressure_bobcat,color="k",linestyle="--",linewidth=3,label="Sonora Bobcat")
-
-
-plt.minorticks_on()
-plt.tick_params(axis='both',which='major',length =30, width=2,direction='in',labelsize=23)
-plt.tick_params(axis='both',which='minor',length =10, width=2,direction='in',labelsize=23)
-
-plt.legend(fontsize=15)
-
-plt.title(r"T$_{\rm eff}$= 1000 K, log(g)=5.0",fontsize=25)
+jpi.pt([out, bobcat], legend=['Our Run', 'Sonora Bobcat'], colors=['red', 'black'],
+       line_dash=['solid', 'dashed'], backend='plotly', x_range=[200, 3000], y_range=[500, 1e-4],
+       title=r'Teff = 1000 K, log(g) = 5.0', width=600, height=600)
 
 
 
@@ -367,25 +361,10 @@ out_bad_pres = cl_bad_pres.climate(opacity_ck, save_all_profiles=True,with_spec=
 # Lets plot the profile from our new run and check it against our old run.
 
 # %%
-plt.figure(figsize=(10,10))
-plt.ylabel("Pressure [Bars]", fontsize=25)
-plt.xlabel('Temperature [K]', fontsize=25)
-plt.ylim(30,1e-4)
-plt.xlim(200,1200)
-
-plt.semilogy(out['temperature'],out['pressure'],color="r",linewidth=3,label="Good Run")
-plt.semilogy(out_bad_pres['temperature'],out_bad_pres['pressure'],color="b",linewidth=3,label="Bad Pressure Run")
-
-plt.semilogy(temp_bobcat,pressure_bobcat,color="k",linestyle="--",linewidth=3,label="Sonora Bobcat")
-
-
-plt.minorticks_on()
-plt.tick_params(axis='both',which='major',length =30, width=2,direction='in',labelsize=23)
-plt.tick_params(axis='both',which='minor',length =10, width=2,direction='in',labelsize=23)
-
-plt.legend(fontsize=15)
-
-plt.title(r"T$_{\rm eff}$= 1000 K, log(g)=5.0",fontsize=25)
+jpi.pt([out, out_bad_pres, bobcat], legend=['Good Run', 'Bad Pressure Run', 'Sonora Bobcat'],
+       colors=['red', 'blue', 'black'], line_dash=['solid', 'solid', 'dashed'], backend='plotly',
+       x_range=[200, 1200], y_range=[30, 1e-4], title=r'Teff = 1000 K, log(g) = 5.0',
+       width=600, height=600)
 
 
 

@@ -13,6 +13,7 @@ import re
 import numpy as np
 import pandas as pd
 import xarray as xr
+from .references import cite
 
 C_CGS = 2.99792458e10 #speed of light, cm/s
 
@@ -118,6 +119,7 @@ def _nearest_sonora_model(options, grid, teff, grav, log_mh=0.0, cto_relative=1.
                   + ', '.join(f'{k}: asked {a}, using {b}' for k, (a, b) in off.items()))
     return row
 
+@cite('10.3847/1538-4357/ad71d5', feature='Sonora grid (Diamondback)')
 def read_diamondback_pt(filename):
     """
     Reads a Sonora Diamondback .pt file (header of species names, then gravity, then one row per level). 
@@ -131,6 +133,7 @@ def read_diamondback_pt(filename):
     df = pd.read_csv(filename, sep=r'\s+', skiprows=2, header=None, names=names)
     return df.drop(columns='n').rename(columns={'P':'pressure', 'T':'temperature'})
 
+@cite('10.3847/1538-4357/ad71d5', feature='Sonora grid (Diamondback)')
 def read_diamondback_cld(filename):
     """
     Reads a Sonora Diamondback .cld file (eddysed format, 196 wavenumber points per layer) into the 

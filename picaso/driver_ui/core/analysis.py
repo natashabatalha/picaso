@@ -486,7 +486,13 @@ def readme_from_config(config, info, max_logl_chisq=None):
         references, error = {}, e
     else:
         error = None
-    cited = [(section, func, dois) for section, funcs in references.items() for func, dois in funcs.items()]
+    cited = [(section, func.removeprefix("picaso."), dois) for section, funcs in references.items()
+             for func, dois in funcs.items()]
+    try:
+        from picaso.references import always_cite_references
+        cited = [("PICASO", r["function"], [r["doi"]]) for r in always_cite_references()] + cited
+    except Exception:
+        pass
     for section, func, dois in cited:
         lines.append(f"- **{section}** (`{func}`): " + ", ".join(f"https://doi.org/{doi}" for doi in dois))
     if error is not None:

@@ -18,7 +18,7 @@ from flask import Blueprint, Response, abort, current_app, redirect, render_temp
 import picaso.driver as go
 from picaso.references import get_citations
 from picaso.driver_ui.core import archive, clouds, free_chemistry, resources, runs
-from picaso.driver_ui.core.config_ops import format_references, is_irradiated
+from picaso.driver_ui.core.config_ops import references_bib, references_txt, heterogeneity_allowed, heterogeneity_on, is_irradiated
 from picaso.driver_ui.core.config_schema import (
     Bool, MultiChoice, Number, Section, Text, build_fields, find_field, replace_field)
 from picaso.driver_ui.core.plots import plotly_plot
@@ -102,7 +102,53 @@ class StarCard(Card):
         return is_irradiated(sess.config)
 
     def fields(self, sess):
-        return build_fields(sess.config["star"], ("star",), SELECTORS)
+        star = sess.config["star"]
+        tree = build_fields({k: v for k, v in star.items() if k not in HETEROGENEITY_KEYS}, ("star",), SELECTORS)
+        # stellar heterogeneity only changes transit depths, and needs a stellar grid
+        if heterogeneity_allowed(sess.config):
+            on = bool(star.get("heterogeneity", False))
+            tree.children.append(Bool(
+                ("star", "heterogeneity"), on, label="Stellar heterogeneity?",
+                hint="Unocculted spots or faculae change the transit depth: the transit light source effect",
+                links=learn_more_doi("tlse")))
+            if on:
+                tlse = star.get("tlse", {})
+                path = ("star", "tlse")
+                tree.children.append(Section(path, [
+                    Number(path + ("fhet",), float(tlse.get("fhet", 0.0)), minimum=0, maximum=0.99,
+                           label="fhet", hint="Fraction of the visible stellar disk covered by the heterogeneity"),
+                    Number(path + ("thet",), float(tlse.get("thet", star["grid"]["teff"])), minimum=0,
+                           label="thet (K)", hint="Heterogeneity temperature: below tphot for spots, above for faculae"),
+                    Number(path + ("tphot",), float(tlse.get("tphot", star["grid"]["teff"])), minimum=0,
+                           label="tphot (K)", hint="Photosphere temperature (usually the stellar teff)"),
+                ], label="Stellar heterogeneity (TLSE)", reveal=True))
+        return tree
+
+    def notes(self, sess):
+        if heterogeneity_on(sess.config):
+            return [("info", "fhet=0 (or thet=tphot) gives a spectrum with no stellar heterogeneity. The logg, "
+                             "metallicity and database of the stellar grid above are used for both stellar spectra.")]
+        return []
+
+    def update(self, sess, form):
+        was_on = bool(sess.config["star"].get("heterogeneity", False))
+        errors = super().update(sess, form)
+        star = sess.config["star"]
+        if star.get("heterogeneity", False) and not was_on:
+            # start from no heterogeneity: nothing covered, and both temperatures at the star's teff
+            teff = star["grid"]["teff"]
+            star["tlse"] = {"fhet": 0.0, "thet": teff, "tphot": teff}
+        if bool(star.get("heterogeneity", False)) != was_on:
+            retrieval.sync_priors(sess)  # heterogeneity parameters come and go as free parameters
+        return errors
+
+
+HETEROGENEITY_KEYS = ("heterogeneity", "tlse")
+
+
+def learn_more_doi(name):
+    """'Learn more' DOI links for a cited justdoit function (e.g. tlse)."""
+    return [("Learn more", f"https://doi.org/{doi}") for doi in get_citations(name)]
 
 
 class ObjectCard(Card):
@@ -432,8 +478,12 @@ def download_config():
 
 @bp.get("/download/references.txt")
 def download_references():
-    references = go.references(driver_dict=exported_config(current()))
-    return attachment(format_references(references), "references.txt", "text/plain")
+    return attachment(references_txt(exported_config(current())), "references.txt", "text/plain")
+
+
+@bp.get("/download/references.bib")
+def download_references_bib():
+    return attachment(references_bib(exported_config(current())), "references.bib", "application/x-bibtex")
 
 
 @bp.get("/download/picaso_spectrum.nc")
