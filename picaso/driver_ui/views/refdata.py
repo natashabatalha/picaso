@@ -51,7 +51,7 @@ def index():
 def set_refdata():
     path = request.form.get("path", "").strip()
     if not os.path.isdir(path):
-        return render_page(("error", "Please enter a valid directory path."))
+        return render_page(("error", "Please enter a valid directory path"))
     os.environ["picaso_refdata"] = path
     current_app.config["PICASO_REFDATA"] = path
     return render_page(("success", f"picaso_refdata set to {path}. Restart the app for the PICASO pages to use it."))
@@ -72,7 +72,7 @@ def download():
     destination = request.form.get("custom_path", "").strip() if custom else default
 
     if custom and not os.path.isdir(destination):
-        result = ("error", "Invalid destination directory.")
+        result = ("error", "Invalid destination directory")
     else:
         try:
             os.makedirs(destination, exist_ok=True)

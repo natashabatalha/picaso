@@ -352,7 +352,7 @@ def upload():
     try:
         apply_upload(sess, tomllib.load(file.stream))
         builder.SPECTRUM.touch(sess, "upload")
-        set_messages(sess.results, "upload", [("success", "Successfully loaded user-provided default values.")])
+        set_messages(sess.results, "upload", [("success", "Successfully loaded user-provided default values")])
     except (tomllib.TOMLDecodeError, UnicodeDecodeError, AttributeError) as e:
         set_messages(sess.results, "upload", [("error", f"Could not read the TOML file: {e}")])
     return render_page(sess)
@@ -376,7 +376,7 @@ def preview(kind):
         result = {"plot": plotly_plot(fig)} if fig is not None else \
                  {"warning": "No cloud profile generated. Please check the cloud configuration."}
     except Exception as e:
-        result = {"warning": "Make sure you have configured temperature and chemistry.", "error": str(e)}
+        result = {"warning": "Make sure you have configured temperature and chemistry", "error": str(e)}
     sess.results.setdefault("previews", {})[kind] = result
     builder.SPECTRUM.touch(sess, PREVIEW_CARDS[kind])
     return render_page(sess)
@@ -389,7 +389,7 @@ def run():
         results = runs.run_spectrum(model_config(sess), sess.ui["resolution"])
     except Exception as e:
         set_messages(sess.results, "spectrum", [
-            ("warning", "Make sure you have configured temperature, pressure, and chemistry before running a spectrum."),
+            ("warning", "Make sure you have configured temperature, pressure, and chemistry before running a spectrum"),
             ("error", str(e))])
     else:
         sess.results["spectrum"] = results

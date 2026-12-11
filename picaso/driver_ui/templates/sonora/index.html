@@ -28,7 +28,7 @@
       <label for="sonora-root">Sonora grid folder</label>
       <div class="control">
         <input type="text" id="sonora-root" name="root" value="{{ root }}" {{ post_on_change() }}>
-        <p class="hint">Holds one folder per grid (bobcat, elfowl, diamondback, flameskimmer), where picaso-data puts them.</p>
+        <p class="hint">Holds one folder per grid (bobcat, elfowl, diamondback, flameskimmer), where picaso-data puts them</p>
       </div>
     </div>
 
@@ -91,7 +91,7 @@
           <div class="control">
             <input type="number" id="sonora-R" name="R" min="1" step="any" placeholder="native"
                    value="{{ '%g'|format(choices.R) if choices.R else '' }}">
-            <p class="hint">Leave blank for the native resolution.</p>
+            <p class="hint">Leave blank for the native resolution</p>
           </div>
         </div>
         <div class="field">
@@ -143,7 +143,7 @@
           {{ plot(figures.clouds, "sonora-clouds") }}
         </div>
       {% elif not messages %}
-        <p class="hint">Choose a grid and parameters, then press Plot.</p>
+        <p class="hint">Choose a grid and parameters, then press Plot</p>
       {% endif %}
     </section>
 

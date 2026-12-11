@@ -39,7 +39,10 @@ def label_spectrum_yaxis(fig, observation_type):
 
 def plotly_plot(fig, config=None):
     """`config` is passed on to Plotly.newPlot (e.g. {"edits": {"shapePosition": True}})."""
-    fig.update_layout(width=None, autosize=True)  # fill the card instead of a fixed pixel width
+    # fill the card's width, at a fixed height that app.js also gives the plot's div. plotly's responsive resize
+    # drops layout.height and re-measures the div, so without that the height would change on the first resize.
+    # 420px matches .plot's min-height in style.css (jpi.spectrum's own 345px default looks flat across a wide card)
+    fig.update_layout(width=None, autosize=True, height=max(fig.layout.height or 450, 420))
     figure = fig.to_json()
     if config:
         figure = json.dumps({**json.loads(figure), "config": config})
@@ -125,5 +128,5 @@ def _cloud_sample_figure(profiles):
     fig.update_xaxes(title_text="Single Scattering Albedo", row=1, col=1)
     fig.update_xaxes(title_text="Asymmetry", row=1, col=2)
     fig.update_xaxes(type="log", title_text="Optical Depth", row=1, col=3)
-    fig.update_layout(height=500)
+    fig.update_layout(height=500, title=f"Cloud Profiles ({len(profiles)} Samples)")
     return fig

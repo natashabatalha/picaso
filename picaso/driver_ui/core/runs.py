@@ -47,7 +47,7 @@ def pt_figure(config):
 def mixing_ratio_figure(config):
     profile = spectrum_class(config, "chemistry").inputs["atmosphere"]["profile"]
     full_output = {"layer": {"pressure": profile["pressure"], "mixingratios": profile}}
-    return jpi.Analyzer(full_output, backend="plotly").mixing_ratio()
+    return jpi.Analyzer(full_output, backend="plotly").mixing_ratio().update_layout(title="Chemistry (mixing ratios)")
 
 
 def cloud_figure(config):
@@ -58,7 +58,7 @@ def cloud_figure(config):
     pressure, wavenumber, w0, opd, g0 = cloud_layers(clouds["profile"])
     full_output = {"layer": {"pressure": pressure, "cloud": {"w0": w0, "opd": opd, "g0": g0}},
                    "wavenumber": wavenumber}
-    return jpi.Analyzer(full_output, backend="plotly").cloud()
+    return jpi.Analyzer(full_output, backend="plotly").cloud().update_layout(title="Cloud optical properties")
 
 
 # =======================================
@@ -80,6 +80,7 @@ def run_spectrum(config, resolution):
 def spectrum_figure(wavenumber, flux, wave_range, observation_type):
     fig = jpi.spectrum(wavenumber, flux, backend="plotly")
     fig.update_xaxes(range=list(wave_range))
+    fig.update_layout(title="Spectrum")
     return label_spectrum_yaxis(fig, observation_type)
 
 
@@ -103,6 +104,21 @@ def spectrum_csv(results):
 # =======================================
 # OBSERVATIONAL DATA
 # =======================================
+def short_name(name, limit=10):
+    """Legend label for a data file: long names are cut to `limit` characters plus an ellipsis."""
+    return name if len(name) <= limit else name[:limit] + "…"
+
+
+def plot_data(data_dict, fig=None):
+    """Adds each observation file to `fig` as small black points with thin, capless error bars, named "Data"
+    (or "Data: <file>"). plotly's defaults would be size 6 points and thickness 2 bars with width 4 caps."""
+    for name, (x, y, e) in data_dict.items():
+        fig = jpi.plot_errorbar(1e4 / x, y, e, plot=fig, backend="plotly", point_kwargs={"color": "black", "size": 4},
+                                error_kwargs={"color": "black", "thickness": 1, "width": 0})
+        fig.data[-1].update(name="Data" if len(data_dict) == 1 else f"Data: {short_name(name)}", showlegend=True)
+    return fig
+
+
 def check_data(config, reference=None, wave_range=None):
     """
     Parses the observation files and plots them, optionally with a reference model
@@ -126,10 +142,10 @@ def check_data(config, reference=None, wave_range=None):
             ys.append(y)
             if np.any(mask):
                 messages.append(("warning", f"Reference model binned to {name} data grid encountered "
-                                            f"{np.sum(mask)} NaNs out of {len(y)} points."))
-        fig = jpi.spectrum(xs, ys, legend=list(processed), backend="plotly")
-    for x, y, e in data_dict.values():
-        fig = jpi.plot_errorbar(1e4 / x, y, e, plot=fig, backend="plotly")
+                                            f"{np.sum(mask)} NaNs out of {len(y)} points"))
+        fig = jpi.spectrum(xs, ys, legend=[short_name(name) for name in processed], backend="plotly")
+    fig = plot_data(data_dict, fig)
+    fig.update_layout(title="Observational data" if reference is None else "Observational data and reference model")
     if wave_range is not None:
         fig.update_xaxes(range=list(wave_range))
     return messages, label_spectrum_yaxis(fig, config["observation_type"])
@@ -186,7 +202,11 @@ def prior_sample_spectra(configs, config, wave_range):
                                 f"the mask a likelihood can be computed for {name}. {where}")
 
     fig = jpi.spectrum(xs, ys, palette=["rgba(255,0,0,0.3)"], backend="plotly")
-    for x, y, e in data_dict.values():
-        fig = jpi.plot_errorbar(1e4 / x, y, e, plot=fig, backend="plotly")
+    # one legend entry, "Prior samples", that shows or hides every sample line at once
+    fig.update_traces(legendgroup="samples", name="Prior samples")
+    if fig.data:
+        fig.data[0].showlegend = True
+    fig = plot_data(data_dict, fig)
     fig.update_xaxes(range=list(wave_range))
+    fig.update_layout(title=f"Full spectra of the prior samples ({len(configs)} samples)")
     return warnings, label_spectrum_yaxis(fig, config["observation_type"])

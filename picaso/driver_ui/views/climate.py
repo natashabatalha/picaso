@@ -184,7 +184,7 @@ class ChemistryCard(ClimatePageCard):
         config = config_of(sess)
         method, opacity_method = config["chemistry"]["method"], config["OpticalProperties"]["opacity_method"]
         if method == "preweighted" and opacity_method != "preweighted":
-            return [("error", "Preweighted chemistry requires the preweighted opacity method.")]
+            return [("error", "Preweighted chemistry requires the preweighted opacity method")]
         if method != "preweighted" and opacity_method != "resortrebin":
             return [("error", f"{method} chemistry is computed on the fly and requires the resortrebin opacity "
                               "method. Preweighted ck tables already include their chemistry.")]
@@ -251,18 +251,18 @@ CARDS_BY_NAME = {card.name: card for card in CARDS}
 class ClimateBuilder(Builder):
     """The model-builder sidebar (views/builder.py) for the climate page."""
     steps = (
-        Step("setup", "Setup", "correlated-k opacities and whether the object is irradiated.",
+        Step("setup", "Setup", "correlated-k opacities and whether the object is irradiated",
              ("upload", "archive", "optical", "setup"), bookend=True),
         Step("star", "Star", "the host star that heats the planet. Skip it for brown dwarfs.", ("star",),
              toggle="f-climate-config-irradiated"),
-        Step("object", "Object", "bulk properties of the object: mass, radius and internal temperature.", ("object",)),
-        Step("pt", "P–T", "the initial guess the climate model iterates from.", ("temperature",)),
-        Step("chemistry", "Chemistry", "which molecules are in the atmosphere, and how much of each.", ("chemistry",)),
-        Step("clouds", "Clouds", "virga condensate clouds, computed along with the temperature profile.", ("clouds",),
+        Step("object", "Object", "bulk properties of the object: mass, radius and internal temperature", ("object",)),
+        Step("pt", "P–T", "the initial guess the climate model iterates from", ("temperature",)),
+        Step("chemistry", "Chemistry", "which molecules are in the atmosphere, and how much of each", ("chemistry",)),
+        Step("clouds", "Clouds", "virga condensate clouds, computed along with the temperature profile", ("clouds",),
              toggle="f-climate-config-cloudy"),
-        Step("climate", "Climate", "solve for the temperature profile in radiative-convective equilibrium.",
+        Step("climate", "Climate", "solve for the temperature profile in radiative-convective equilibrium",
              ("climate",)),
-        Step("export", "Export", "download the climate TOML and run this model from Python.",
+        Step("export", "Export", "download the climate TOML and run this model from Python",
              ("configuration",), bookend=True),
     )
     run_step = "climate"
@@ -357,7 +357,7 @@ def upload():
         merge_config(c["config"], tomllib.load(file.stream))
         c["config"] = resolve_climate_defaults(c["config"], current_app.config["PICASO_REFDATA"])
         c["results"].pop("preview", None)
-        set_messages(c["results"], "upload", [("success", "Successfully loaded user-provided default values.")])
+        set_messages(c["results"], "upload", [("success", "Successfully loaded user-provided default values")])
         BUILDER.touch(sess, "upload")
     except (tomllib.TOMLDecodeError, UnicodeDecodeError, AttributeError) as e:
         set_messages(c["results"], "upload", [("error", f"Could not read the TOML file: {e}")])
@@ -386,7 +386,7 @@ def preview():
     try:
         result = {"plot": plotly_plot(climate.guess_figure(model_config(sess)))}
     except Exception as e:
-        result = {"warning": "Make sure you have configured the opacities, object, initial guess and chemistry.",
+        result = {"warning": "Make sure you have configured the opacities, object, initial guess and chemistry",
                   "error": str(e)}
     page_state(sess)["results"]["preview"] = result
     BUILDER.touch(sess, "temperature")
@@ -400,14 +400,14 @@ def store_run(sess, run_results=None, error=None):
         results.pop("run", None)
         set_messages(results, "climate", [
             ("warning", "Make sure you have configured the opacities, object, initial guess and chemistry before "
-                        "running the climate model."),
+                        "running the climate model"),
             ("error", str(error))])
         return
     run_results["plots"] = [plotly_plot(fig) for fig in climate.result_figures(run_results)]
     run_results["with_spec"] = model_config(sess).get("climate", {}).get("with_spec", False)
     results["run"] = run_results
     converged = run_results["out"].get("converged", 1)
-    set_messages(results, "climate", [("success", "Climate model finished.") if converged else
+    set_messages(results, "climate", [("success", "Climate model finished") if converged else
                                       ("warning", "Climate model finished but did not converge. "
                                                   "See the solver log in the server console.")])
 
@@ -427,7 +427,7 @@ def run():
     results = page_state(sess)["results"]
     config = model_config(sess)
     if results.get("live") is not None:
-        set_messages(results, "climate", [("warning", "A climate model is already running.")])
+        set_messages(results, "climate", [("warning", "A climate model is already running")])
         return render_page(sess)
     if config.get("climate", {}).get("watch_convergence", False):
         live = {"history": ConvergenceHistory(), "done": False, "run_results": None, "error": None}
