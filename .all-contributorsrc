@@ -213,6 +213,15 @@
       "contributions": [
         "doc"
       ]
+    },
+    {
+      "login": "sierrajanson",
+      "name": "Sierra Janson",
+      "avatar_url": "https://avatars.githubusercontent.com/u/60485703?v=4",
+      "profile": "https://sierrajanson.github.io/particles/",
+      "contributions": [
+        "code"
+      ]
     }
   ],
   "contributorsPerLine": 7,
