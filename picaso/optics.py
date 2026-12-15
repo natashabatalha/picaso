@@ -111,7 +111,8 @@ def delta_eddington_numba(DTAU, W0, COSB, stream):
 
 #@jit(nopython=True)
 def compute_opacity(atmosphere, opacityclass, ngauss=1, stream=2, delta_eddington=True,
-    test_mode=False,raman=0, plot_opacity=False,full_output=False, return_mode=False, fthin_cld = None, do_holes = False):
+    test_mode=False,raman=0, plot_opacity=False,full_output=False, return_mode=False, fthin_cld = None, do_holes = False,
+    free_opacities=False):
     """
     Returns total optical depth per slab layer including molecular opacity, continuum opacity. 
     It should automatically select the molecules needed
@@ -152,6 +153,11 @@ def compute_opacity(atmosphere, opacityclass, ngauss=1, stream=2, delta_eddingto
         (Optional) Default = False, If true, will calculate clearsky
     fthin_cld : float
         Fraction of thin clouds in patchy cloud column (from 0 to 1.0), default 0 for clear sky column
+    free_opacities : bool
+        (Optional) Default = False. If True, each molecular and continuum opacity is removed from 
+        opacityclass.molecular_opa / opacityclass.continuum_opa as soon as it is added to TAUGAS, 
+        so the per-species arrays are not all held in memory with the outputs. Only use this when 
+        compute_opacity is the last thing to read them before the next get_opacities call. 
     Returns
     -------
     DTAU : ndarray 
@@ -218,11 +224,14 @@ def compute_opacity(atmosphere, opacityclass, ngauss=1, stream=2, delta_eddingto
 
     #====================== INITIALIZE TAUGAS#======================
     TAUGAS = np.zeros((nlayer,nwno,ngauss)) #nlayer x nwave x ngauss
-    TAURAY = np.zeros((nlayer,nwno,ngauss)) #nlayer x nwave x ngauss
-    TAUCLD = np.zeros((nlayer,nwno,ngauss)) #nlayer x nwave x ngauss
-    asym_factor_cld = np.zeros((nlayer,nwno,ngauss)) #nlayer x nwave x ngauss
-    single_scattering_cld = np.zeros((nlayer,nwno,ngauss)) #nlayer x nwave x ngauss
-    raman_factor = np.zeros((nlayer,nwno,ngauss)) #nlayer x nwave x ngauss 
+    #the other nlayer x nwave x ngauss arrays are allocated after the gas opacity is summed, 
+    #so with free_opacities they are never in memory at the same time as every species 
+        
+    #with free_opacities, take each species out of the opacity class as it is used 
+    if free_opacities:
+        get_opa = lambda opa_dict, key: opa_dict.pop(key)
+    else: 
+        get_opa = lambda opa_dict, key: opa_dict[key]
 
     c=1
     #set color scheme.. adding 3 for raman, rayleigh, and total
@@ -259,54 +268,57 @@ def compute_opacity(atmosphere, opacityclass, ngauss=1, stream=2, delta_eddingto
     player = atm.layer['pressure'][:,np.newaxis]
     tlayer = atm.layer['temperature'][:,np.newaxis]
     for m in atm.continuum_molecules:
+        opa_m = get_opa(opacityclass.continuum_opa, m[0]+m[1])
 
         #H- Bound-Free
         if (m[0] == "H-") and (m[1] == "bf"):
             factor = (atm.layer['mixingratios'][m[0]].values[:,np.newaxis] * colden / (mmw*atm.c.amu))
             if plot_opacity or return_mode:
-                ADDTAU = opacityclass.continuum_opa['H-bf'] * factor
+                ADDTAU = opa_m * factor
                 TAUGAS[:,:,0] += ADDTAU
                 if plot_opacity: opt_figure.line(1e4/opacityclass.wno, ADDTAU[plot_layer,:], alpha=0.7,legend_label=m[0]+m[1], line_width=3, color=colors[c],
                 muted_color=colors[c], muted_alpha=0.2)
                 if return_mode: taus_by_species[m[0]+m[1]] = ADDTAU
             else:
-                add_continuum_numba(TAUGAS[:,:,0], opacityclass.continuum_opa['H-bf'], factor, transpose=False)
+                add_continuum_numba(TAUGAS[:,:,0], opa_m, factor, transpose=False)
         
         #H- Free-Free
         elif (m[0] == "H-") and (m[1] == "ff"):
             factor = (player*atm.layer['mixingratios']['H'].values[:,np.newaxis] * atm.layer['electrons'][:,np.newaxis] * colden / (tlayer*mmw*atm.c.amu*atm.c.k_b))
             if plot_opacity or return_mode:
-                ADDTAU = opacityclass.continuum_opa['H-ff'] * factor
+                ADDTAU = opa_m * factor
                 TAUGAS[:,:,0] += ADDTAU
                 if plot_opacity: opt_figure.line(1e4/opacityclass.wno, ADDTAU[plot_layer,:], alpha=0.7,legend_label=m[0]+m[1], line_width=3, color=colors[c],
                 muted_color=colors[c], muted_alpha=0.2)
                 if return_mode: taus_by_species[m[0]+m[1]] = ADDTAU
             else:
-                add_continuum_numba(TAUGAS[:,:,0], opacityclass.continuum_opa['H-ff'], factor, transpose=False)
+                add_continuum_numba(TAUGAS[:,:,0], opa_m, factor, transpose=False)
 
         #H2- 
         elif (m[0] == "H2-") and (m[1] == ""): 
             factor = (player*atm.layer['mixingratios']['H2'].values[:,np.newaxis] * atm.layer['electrons'][:,np.newaxis] * colden / (mmw*atm.c.amu))
             if plot_opacity or return_mode:
-                ADDTAU = opacityclass.continuum_opa['H2-'] * factor
+                ADDTAU = opa_m * factor
                 TAUGAS[:,:,0] += ADDTAU
                 if plot_opacity: opt_figure.line(1e4/opacityclass.wno, ADDTAU[plot_layer,:], alpha=0.7,legend_label=m[0]+m[1], line_width=3, color=colors[c],
                 muted_color=colors[c], muted_alpha=0.2)
                 if return_mode: taus_by_species[m[0]+m[1]] = ADDTAU
             else:
-                add_continuum_numba(TAUGAS[:,:,0], opacityclass.continuum_opa['H2-'], factor, transpose=False)
+                add_continuum_numba(TAUGAS[:,:,0], opa_m, factor, transpose=False)
         #everything else.. e.g. H2-H2, H2-CH4. Automatically determined by which molecules were requested
         else:
             factor = (COEF1[:,np.newaxis]*atm.layer['mixingratios'][m[0]].values[:,np.newaxis] * atm.layer['mixingratios'][m[1]].values[:,np.newaxis])
             if plot_opacity or return_mode:
-                ADDTAU = opacityclass.continuum_opa[m[0]+m[1]] * factor
+                ADDTAU = opa_m * factor
                 TAUGAS[:,:,0] += ADDTAU
                 if plot_opacity: opt_figure.line(1e4/opacityclass.wno, ADDTAU[plot_layer,:], alpha=0.7,legend_label=m[0]+m[1], line_width=3, color=colors[c],
                 muted_color=colors[c], muted_alpha=0.2)
                 if return_mode: taus_by_species[m[0]+m[1]] = ADDTAU
             else:
-                add_continuum_numba(TAUGAS[:,:,0], opacityclass.continuum_opa[m[0]+m[1]], factor, transpose=False)
+                add_continuum_numba(TAUGAS[:,:,0], opa_m, factor, transpose=False)
         c+=1
+    
+    opa_m = None
     
     # ADD CONTINUUM TO OTHER GAUSS POINTS 
     # Continuum doesn't need to go through normal correlated K path way since there 
@@ -319,15 +331,17 @@ def compute_opacity(atmosphere, opacityclass, ngauss=1, stream=2, delta_eddingto
     if ngauss == 1:  
         for m in atm.molecules:
             factor = colden * atm.layer['mixingratios'][m].values[:,np.newaxis] / mmw
+            opa_m = get_opa(opacityclass.molecular_opa, m)
             if plot_opacity or return_mode:
-                ADDTAU = opacityclass.molecular_opa[m] * factor
+                ADDTAU = opa_m * factor
                 TAUGAS[:,:,0] += ADDTAU
                 if plot_opacity: opt_figure.line(1e4/opacityclass.wno, ADDTAU[plot_layer,:,], alpha=0.7,legend_label=m, line_width=3, color=colors[c],
                     muted_color=colors[c], muted_alpha=0.2)
                 if return_mode: taus_by_species[m] = ADDTAU
             else:
-                add_continuum_numba(TAUGAS[:,:,0], opacityclass.molecular_opa[m], factor, transpose=False)
+                add_continuum_numba(TAUGAS[:,:,0], opa_m, factor, transpose=False)
             c+=1
+        opa_m = None
 
     elif ngauss > 1: 
         if plot_opacity or return_mode:
@@ -338,8 +352,11 @@ def compute_opacity(atmosphere, opacityclass, ngauss=1, stream=2, delta_eddingto
                 TAUGAS[:,:,igauss] += ADDTAU
         else:
             add_molecular_gauss_numba(TAUGAS, opacityclass.molecular_opa, colden, mmw)
+        #correlated-k: molecular_opa is one premixed nlayer x nwave x ngauss array
+        if free_opacities: opacityclass.molecular_opa = None
     
     #====================== ADD RAYLEIGH OPACITY======================  
+    TAURAY = np.zeros((nlayer,nwno,ngauss)) #nlayer x nwave x ngauss
     for m in atm.rayleigh_molecules:
         factor = colden * atm.layer['mixingratios'][m].values[:,np.newaxis] / mmw
         add_rayleigh_numba(TAURAY[:,:,0], opacityclass.rayleigh_opa[m], factor)
@@ -357,6 +374,7 @@ def compute_opacity(atmosphere, opacityclass, ngauss=1, stream=2, delta_eddingto
     if return_mode: taus_by_species['rayleigh'] = TAURAY[:,:,0]
 
     #====================== ADD RAMAN OPACITY======================
+    raman_factor = np.zeros((nlayer,nwno,ngauss)) #nlayer x nwave x ngauss 
     #OKLOPCIC OPACITY
     if raman == 0 :
         raman_db = opacityclass.raman_db
@@ -380,6 +398,9 @@ def compute_opacity(atmosphere, opacityclass, ngauss=1, stream=2, delta_eddingto
     for igauss in range(1,ngauss):raman_factor[:,:,igauss] = raman_factor[:,:,0]
 
     #====================== ADD CLOUD OPACITY====================== 
+    TAUCLD = np.zeros((nlayer,nwno,ngauss)) #nlayer x nwave x ngauss
+    asym_factor_cld = np.zeros((nlayer,nwno,ngauss)) #nlayer x nwave x ngauss
+    single_scattering_cld = np.zeros((nlayer,nwno,ngauss)) #nlayer x nwave x ngauss
     for igauss in range(ngauss):
         TAUCLD[:,:,igauss] = atm.layer['cloud']['opd'] #TAUCLD is the total extinction from cloud = (abs + scattering)
         asym_factor_cld[:,:,igauss] = atm.layer['cloud']['g0']
@@ -2419,6 +2440,58 @@ class RetrieveOpacities():
         data =  dict((x+'_'+str(y), dat[::self.resample][self.loc]) for x,y,dat in data)       
         return data 
 
+    def _iter_query_molecular(self, ind_pt, molecules, cur):
+        """
+        Same query as `_get_query_molecular`, but streamed instead of fetched all at once.
+        Yields (molecule, data) as soon as every requested pt of that molecule has been read,
+        where data is a dictionary like the one `_get_query_molecular` returns for that molecule.
+        Databases store each molecule's rows together, so only one molecule's raw opacities are
+        held in memory at a time. It is still one query (one scan of the table, which has no
+        index), so it is as fast as `_get_query_molecular`.
+        """
+        ind_pt = tuple(int(i) for i in np.asarray(ind_pt).tolist())
+        molecules = tuple(str(i) for i in molecules)
+        n_expected = len(set(ind_pt))
+        
+        if len(molecules) ==1: 
+            query_mol = """WHERE molecule = ?"""
+        else: 
+            query_mol = "WHERE molecule IN ({})".format(','.join(['?'] * len(molecules)))
+        query_pt = "AND ptid IN ({})".format(','.join(['?'] * len(ind_pt)))
+        
+        cur.execute("""SELECT molecule,ptid,opacity 
+                    FROM molecular 
+                    {} 
+                    {}""".format(query_mol,query_pt), molecules + ind_pt)
+        
+        pending = {}
+        for x, y, dat in cur:
+            block = pending.setdefault(x, {})
+            block[x+'_'+str(y)] = dat[::self.resample][self.loc]
+            if len(block) == n_expected:
+                yield x, pending.pop(x)
+        #molecules missing some pts (filling them raises the same KeyError as before)
+        for x in list(pending.keys()):
+            yield x, pending.pop(x)
+        
+    def _molecular_blocks(self, ind_pt, molecules, cur):
+        """
+        (molecule, data) for every molecule: from the preloaded opacities if preload_opacities
+        was used, otherwise streamed from the database one molecule at a time.
+        Raises an exception if the database has no opacities for one of the molecules.
+        """
+        if self.preload:
+            for i in molecules:
+                yield i, self.loaded_molecules
+            return
+        found = set()
+        for i, data in self._iter_query_molecular(ind_pt, molecules, cur):
+            found.add(i)
+            yield i, data
+        missing = [str(i) for i in molecules if str(i) not in found]
+        if len(missing) > 0:
+            raise Exception('No molecular opacities in '+str(self.db_filename)+' for: '+','.join(missing))
+        
     def get_opacities(self, atmosphere, exclude_mol=1):
         """
         Get's opacities using the atmosphere class using interpolation for molecular, but not 
@@ -2446,13 +2519,13 @@ class RetrieveOpacities():
 
         atmosphere.layer['pt_opa_index'] = ind_pt
 
-        data = self._get_query_molecular(ind_pt,molecules,cur)
         pt_low_low = self._pt_ids[i_t_low_p_low]
         pt_hi_low = self._pt_ids[i_t_hi_p_low]
         pt_low_hi = self._pt_ids[i_t_low_p_hi]
         pt_hi_hi = self._pt_ids[i_t_hi_p_hi]
 
-        for i in self.molecular_opa.keys():
+        #one molecule's raw opacities are held in memory at a time
+        for i, data in self._molecular_blocks(ind_pt, molecules, cur):
             #fac is a multiplier for users to test the optical contribution of 
             #each of their molecules
             #for example, does ignoring CH4 opacity affect my spectrum??
@@ -2475,6 +2548,7 @@ class RetrieveOpacities():
                      ((t_interp[ind])  * (p_interp[ind])   * log_abunds3) + 
                      ((1-t_interp[ind])* (p_interp[ind])   * log_abunds4) ) 
                 self.molecular_opa[i][ind, :] = fac*cx*6.02214086e+23 #avocado number
+            del data
 
         #CONTINUUM
         #find nearest temp for cia grid
@@ -2512,20 +2586,16 @@ class RetrieveOpacities():
         ind_pt = self._pt_ids[dist.argmin(axis=1)].tolist()
         atmosphere.layer['pt_opa_index'] = ind_pt
 
-        if self.preload:
-            data = self.loaded_molecules
-        else: 
-
-            data = self._get_query_molecular(ind_pt,molecules,cur)
-
         #structure it into a dictionary e.g. {'H2O':ndarray(nwave x nlayer), 'CH4':ndarray(nwave x nlayer)}.. 
-        for i in self.molecular_opa.keys():
+        #one molecule's raw opacities are held in memory at a time
+        for i, data in self._molecular_blocks(ind_pt, molecules, cur):
            #fac is a multiplier for users to test the optical contribution of 
             #each of their molecules
             #for example, does ignoring CH4 opacity affect my spectrum??
             fac = 0 if is_opacity_excluded(exclude_mol, i, 'line') else 1
             for j,ind in zip(ind_pt,range(nlayer)): # multiply by avogadro constant 
                 self.molecular_opa[i][ind, :] = fac*data[i+'_'+str(j)]*6.02214086e+23 #add to opacity
+            del data
 
         #continuum
         #find nearest temp for cia grid
@@ -3001,7 +3071,7 @@ class RetrieveOpacitiesHDF5(RetrieveOpacities):
         required_rows = np.unique(
             np.concatenate([row_low_low, row_hi_low, row_low_hi, row_hi_hi])
         )
-        dense_blocks, row_lookup = self._load_molecular_blocks(required_rows, molecules, return_log=True)
+        _, row_lookup = self._build_row_lookup(required_rows, self._pt_ids.size)
 
         local_low_low = row_lookup[row_low_low]
         local_hi_low = row_lookup[row_hi_low]
@@ -3010,6 +3080,8 @@ class RetrieveOpacitiesHDF5(RetrieveOpacities):
 
         for molecule in molecules:
             fac = 0 if is_opacity_excluded(exclude_mol, molecule, 'line') else 1
+            # load one molecule at a time so only its raw opacities are held in memory
+            dense_blocks, _ = self._load_molecular_blocks(required_rows, [molecule], return_log=True)
             # The HDF5 linear path stays entirely in log-space until the final
             # write into the reusable output buffer, which removes redundant
             # decode/re-encode work and keeps temporary memory flat.
@@ -3024,6 +3096,7 @@ class RetrieveOpacitiesHDF5(RetrieveOpacities):
                 p_interp,
                 fac * 6.02214086e+23,
             )
+            del dense_blocks
 
         continuum_species = list(self.continuum_opa.keys())
         continuum_rows = _find_nearest_temperature_rows_hdf5(
@@ -3057,17 +3130,20 @@ class RetrieveOpacitiesHDF5(RetrieveOpacities):
             np.asarray(self._pt_temperatures, dtype=np.float64),
             np.asarray(self._pt_ids, dtype=np.int64),
         )
-        dense_blocks, row_lookup = self._load_molecular_blocks(nearest_rows, molecules, return_log=False)
+        _, row_lookup = self._build_row_lookup(nearest_rows, self._pt_ids.size)
         local_rows = row_lookup[nearest_rows]
 
         for molecule in molecules:
             fac = 0 if is_opacity_excluded(exclude_mol, molecule, 'line') else 1
+            # load one molecule at a time so only its raw opacities are held in memory
+            dense_blocks, _ = self._load_molecular_blocks(nearest_rows, [molecule], return_log=False)
             _fill_hdf5_nearest_block(
                 self.molecular_opa[molecule],
                 dense_blocks[molecule],
                 local_rows,
                 fac * 6.02214086e+23,
             )
+            del dense_blocks
 
         continuum_species = list(self.continuum_opa.keys())
         continuum_rows = _find_nearest_temperature_rows_hdf5(

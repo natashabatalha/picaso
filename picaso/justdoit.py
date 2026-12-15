@@ -321,14 +321,16 @@ def picaso(bundle,opacityclass, dimension = '1d',calculation='reflected',
 
         DTAU, TAU, W0, COSB,ftau_cld, ftau_ray,GCOS2, DTAU_OG, TAU_OG, W0_OG, COSB_OG, W0_no_raman, f_deltaM= compute_opacity(
             atm, opacityclass, ngauss=ngauss, stream=stream, delta_eddington=delta_eddington_opacity,test_mode=test_mode,raman=raman_approx,
-            full_output=full_output, plot_opacity=plot_opacity)
+            full_output=full_output, plot_opacity=plot_opacity,
+            free_opacities=(not do_holes)) #the clear patch below still needs the per-species opacities
 
         #do we want soem clear patches ? If so, specify the thining through fthin where=0 is a fully clear patch
         if do_holes:
             DTAU_clear, TAU_clear, W0_clear, COSB_clear,ftau_cld_clear, ftau_ray_clear,GCOS2_clear, DTAU_OG_clear, TAU_OG_clear, W0_OG_clear, COSB_OG_clear, \
                 W0_no_raman_clear, f_deltaM= compute_opacity(
                 atm, opacityclass, ngauss=ngauss, stream=stream, delta_eddington=delta_eddington_opacity,test_mode=test_mode,raman=raman_approx,
-                full_output=full_output, plot_opacity=plot_opacity, fthin_cld = fthin_cld, do_holes = True)
+                full_output=full_output, plot_opacity=plot_opacity, fthin_cld = fthin_cld, do_holes = True,
+                free_opacities=True)
         
         if  'reflected' in calculation:
             xint_at_top = 0 
@@ -564,7 +566,8 @@ def picaso(bundle,opacityclass, dimension = '1d',calculation='reflected',
 
                 dtau, tau, w0, cosb,ftau_cld, ftau_ray, gcos2, DTAU_OG, TAU_OG, W0_OG, COSB_OG, WO_no_raman, f_deltaM = compute_opacity(
                     atm_1d, opacityclass, ngauss=ngauss, stream=stream,delta_eddington=delta_eddington_opacity,
-                    test_mode=test_mode,raman=raman_approx, full_output=full_output)
+                    test_mode=test_mode,raman=raman_approx, full_output=full_output,
+                    free_opacities=True) #every facet reloads its own opacities
                 DTAU_3d[:,:,g,t,:] = dtau
                 TAU_3d[:,:,g,t,:] = tau
                 W0_3d[:,:,g,t,:] = w0 
