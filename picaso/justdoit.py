@@ -10,7 +10,7 @@ from .wavelength import get_cld_input_grid
 from .sonora import (SONORA_GRIDS, sonora_grid_options, find_sonora_spectrum, read_sonora_spectrum,
                      read_sonora_model, find_sonora_cloud, read_diamondback_pt, read_diamondback_cld, _detect_sonora_grid, _nearest_sonora_model,
                      SONORA_READERS)
-from .optics import RetrieveOpacities, RetrieveOpacitiesHDF5, compute_opacity, RetrieveCKs
+from .optics import RetrieveOpacities, RetrieveOpacitiesHDF5, compute_opacity, RetrieveCKs, delta_eddington_numba
 from .disco import get_angles_1d, get_angles_3d, get_phase_quadrature, compute_disco, compress_disco, compress_thermal, compute_transit_disco
 from .justplotit import numba_cumsum, mean_regrid
 from .build_3d_input import regrid_xarray, regrid_transit
@@ -178,6 +178,11 @@ def picaso(bundle,opacityclass, dimension = '1d',calculation='reflected',
         getattr(getattr(opacityclass, 'get_opacities', None), '__name__', '')))] = True
     #define delta eddington approximinations 
     delta_eddington = inputs['approx']['rt_params']['common']['delta_eddington']
+    #only reflected light reads the delta-eddington corrected opacities from compute_opacity.
+    #toon thermal and transmission use the uncorrected (_OG) ones, and SH thermal builds its own
+    #from W0_no_raman (see the thermal block), so skip building the corrected arrays for them:
+    #same spectrum, five fewer nlayer x nwave arrays in memory
+    delta_eddington_opacity = delta_eddington and ('reflected' in calculation)
 
 
     #USED in TOON (if being used)
@@ -315,14 +320,14 @@ def picaso(bundle,opacityclass, dimension = '1d',calculation='reflected',
         #well. We only really want to use delta-edd for multi scattering legendre polynomials. 
 
         DTAU, TAU, W0, COSB,ftau_cld, ftau_ray,GCOS2, DTAU_OG, TAU_OG, W0_OG, COSB_OG, W0_no_raman, f_deltaM= compute_opacity(
-            atm, opacityclass, ngauss=ngauss, stream=stream, delta_eddington=delta_eddington,test_mode=test_mode,raman=raman_approx,
+            atm, opacityclass, ngauss=ngauss, stream=stream, delta_eddington=delta_eddington_opacity,test_mode=test_mode,raman=raman_approx,
             full_output=full_output, plot_opacity=plot_opacity)
 
         #do we want soem clear patches ? If so, specify the thining through fthin where=0 is a fully clear patch
         if do_holes:
             DTAU_clear, TAU_clear, W0_clear, COSB_clear,ftau_cld_clear, ftau_ray_clear,GCOS2_clear, DTAU_OG_clear, TAU_OG_clear, W0_OG_clear, COSB_OG_clear, \
                 W0_no_raman_clear, f_deltaM= compute_opacity(
-                atm, opacityclass, ngauss=ngauss, stream=stream, delta_eddington=delta_eddington,test_mode=test_mode,raman=raman_approx,
+                atm, opacityclass, ngauss=ngauss, stream=stream, delta_eddington=delta_eddington_opacity,test_mode=test_mode,raman=raman_approx,
                 full_output=full_output, plot_opacity=plot_opacity, fthin_cld = fthin_cld, do_holes = True)
         
         if  'reflected' in calculation:
@@ -408,6 +413,15 @@ def picaso(bundle,opacityclass, dimension = '1d',calculation='reflected',
             #bin widths, only used by the integrated blackbody
             delta_wno = getattr(opacityclass,'delta_wno', np.concatenate((np.diff(wno),[np.diff(wno)[-1]])))
 
+            if rt_method == 'SH':
+                #SH thermal uses delta-M scaled opacities (it follows DISORT), toon thermal does not
+                #(it follows the EGP code). scale from W0_no_raman, not W0: raman only applies to
+                #scattered starlight, so it must not change thermal emission (as in toon thermal)
+                if delta_eddington:
+                    DTAU_TH, TAU_TH, W0_TH, COSB_TH, _ = delta_eddington_numba(DTAU_OG, W0_no_raman, COSB_OG, stream)
+                else:
+                    DTAU_TH, TAU_TH, W0_TH, COSB_TH = DTAU_OG, TAU_OG, W0_no_raman, COSB_OG
+
             for ig in range(ngauss): # correlated-k - loop (which is different from gauss-tchevychev angle)
                 
                 #remember all OG values (e.g. no delta eddington correction) go into thermal as well as 
@@ -454,7 +468,7 @@ def picaso(bundle,opacityclass, dimension = '1d',calculation='reflected',
 
                 elif rt_method == 'SH':
                     sh_args = (nlevel, wno, nwno, ng, nt, atm.level['temperature'],
-                                DTAU[:,:,ig], TAU[:,:,ig], W0[:,:,ig], COSB[:,:,ig], 
+                                DTAU_TH[:,:,ig], TAU_TH[:,:,ig], W0_TH[:,:,ig], COSB_TH[:,:,ig], 
                                 DTAU_OG[:,:,ig], TAU_OG[:,:,ig], W0_OG[:,:,ig], 
                                 W0_no_raman[:,:,ig], COSB_OG[:,:,ig], 
                                 atm.level['pressure'], ubar1, 
@@ -549,7 +563,7 @@ def picaso(bundle,opacityclass, dimension = '1d',calculation='reflected',
                 get_opacities(atm_1d,exclude_mol=exclude_mol)
 
                 dtau, tau, w0, cosb,ftau_cld, ftau_ray, gcos2, DTAU_OG, TAU_OG, W0_OG, COSB_OG, WO_no_raman, f_deltaM = compute_opacity(
-                    atm_1d, opacityclass, ngauss=ngauss, stream=stream,delta_eddington=delta_eddington,
+                    atm_1d, opacityclass, ngauss=ngauss, stream=stream,delta_eddington=delta_eddington_opacity,
                     test_mode=test_mode,raman=raman_approx, full_output=full_output)
                 DTAU_3d[:,:,g,t,:] = dtau
                 TAU_3d[:,:,g,t,:] = tau
@@ -5270,10 +5284,15 @@ class inputs():
         multi_phase : str 
             Multiple scattering phase function approximation 
         delta_eddington : bool 
-            Turns delta-eddington on and off
+            Turns delta-eddington on and off. It is used by reflected light (toon and SH) and by
+            SH thermal emission (delta-M scaling, following CDISORT). Toon thermal emission never
+            uses it (following the EGP code), and neither does transmission. This toon/SH
+            difference in thermal emission is a legacy choice, not one based on any test, and
+            still needs to be looked into.
         raman : str 
             Uses various versions of raman scattering
-            default is to use the pollack approximation 
+            default is to use the pollack approximation. Raman only affects reflected light,
+            never thermal emission
         tthg_frac : list 
             Functional of forward to back scattering with the form of polynomial :
             tthg_frac[0] + tthg_frac[1]*g_b^tthg_frac[2]

@@ -18,6 +18,13 @@
 # In [Rooney et al 2023](add-link) we rigorously derive the spherical harmonics method for thermal emission and benchmark the 2-term and 4-term method (SH4) against [Toon et al. 1989](https://ui.adsabs.harvard.edu/abs/1989JGR....9416287T/abstract) and CDISORT. Here, we provide the code to reproduce the analysis that compares Toon89 with the higher fidelity 4-term spherical harmonics method for thermal emission spectroscopy.
 #
 # Note that all comparisons with `CDISORT` are precomputed following Rooney et al's calculations, which used [V1 opacities](https://zenodo.org/record/3759675#.Y_aJROzMI8Y).
+#
+# **Delta-Eddington in thermal emission.** `approx(delta_eddington=True)` (the default) is applied differently by the two methods in thermal emission:
+#
+# - Spherical harmonics (`rt_method='SH'`) uses delta-M scaled optical depths, single scattering albedos and phase function moments, following CDISORT.
+# - Toon (`rt_method='toon'`) always uses the unscaled values, following the EGP code, so `delta_eddington` has no effect on Toon thermal emission.
+#
+# This difference is a legacy of where each method came from. It was not chosen because of any test, and it still needs to be looked into. Part of any difference between Toon and SH thermal spectra of scattering clouds may come from this choice rather than from the number of streams. Reflected light uses delta-Eddington in both methods, and transmission never uses it.
 
 # %%
 from picaso import justplotit as jpi
