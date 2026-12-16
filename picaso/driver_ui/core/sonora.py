@@ -24,7 +24,7 @@ GRIDS = {
     "bobcat": ("Bobcat", "Marley et al. 2021", "https://ui.adsabs.harvard.edu/abs/2021ApJ...920...85M/abstract",
                "200-2400 K, cloud-free, chemical equilibrium. Self-consistent evolution models."),
     "elfowl": ("Elf Owl", "Mukherjee et al. 2024", "https://ui.adsabs.harvard.edu/abs/2024ApJ...963...73M/abstract",
-               "275-2400 K, cloud-free, disequilibrium chemistry (Kzz), [M/H] -1 to +1, C/O 0.5-2.5x solar."),
+               "275-2400 K, cloud-free, disequilibrium chemistry (Kzz), [M/H] -1 to +1, C/O 0.5-2.5x solar"),
     "diamondback": ("Diamondback", "Morley et al. 2024", "https://ui.adsabs.harvard.edu/abs/2024ApJ...975...59M/abstract",
                     "900-2400 K, cloudy (fsed 1-8) or cloud-free, chemical equilibrium. Self-consistent evolution models."),
     "flameskimmer": ("Flame Skimmer", "Mang et al. 2026", "https://zenodo.org/records/20030439",
@@ -192,7 +192,7 @@ def select(df, grid, request):
                                        logkzz=request.get("logkzz"), fsed=request.get("fsed"), verbose=False)
     off = [label for key, label, _ in PARAMETERS
            if request.get(key) is not None and not pd.isna(row[key]) and not np.isclose(row[key], request[key])]
-    note = f"No model has exactly these parameters; showing the nearest one (different {', '.join(off)})." if off else None
+    note = f"No model has exactly these parameters; showing the nearest one (different {', '.join(off)})" if off else None
     return row, note
 
 

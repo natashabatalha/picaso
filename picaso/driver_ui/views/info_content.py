@@ -44,7 +44,7 @@ class CasesCard(Card):
 
     def notes(self, sess):
         if page_state(sess)["results"] is None:
-            return [("info", "Set up your observation cases and click 'Compute statistics' to continue.")]
+            return [("info", "Set up your observation cases and click 'Compute statistics' to continue")]
         return []
 
     def fields(self, sess):
@@ -74,7 +74,7 @@ class CasesCard(Card):
                 if {"wavelength", "error"} <= set(df.columns):
                     case["csv"], case["csv_name"] = df, upload.filename
                 else:
-                    errors[".".join(case_path(i, "csv_upload"))] = "CSV must have 'wavelength' and 'error' columns."
+                    errors[".".join(case_path(i, "csv_upload"))] = "CSV must have 'wavelength' and 'error' columns"
         return errors
 
 
@@ -92,7 +92,7 @@ class DataCard(Card):
                                  "only the new ones are computed."),
                 Number(("info_content", "jacobian_dparam"), s["jacobian_dparam"], minimum=1e-6,
                        label="Perturbation size (fraction of each parameter's value)",
-                       hint="Grid-based models (e.g. visscher chemistry) may need a larger step to respond.")])
+                       hint="Grid-based models (e.g. visscher chemistry) may need a larger step to respond")])
         if s["data"] is not None:
             return None
         return Section(("data_card",), [
@@ -104,9 +104,9 @@ class DataCard(Card):
         data, notes = s["data"], []
         if s["source"] is not None:
             notes.append(("info", "Using the model from the Run a spectrum page "
-                                  f"({s['source']['config']['observation_type']})."))
+                                  f"({s['source']['config']['observation_type']})"))
             if data is None:
-                return notes + [("warning", "Select parameters and click 'Compute Jacobian' to begin.")]
+                return notes + [("warning", "Select parameters and click 'Compute Jacobian' to begin")]
             if data["params"] != s["jacobian_params"] or data["d_param"] != s["jacobian_dparam"]:
                 notes.append(("warning", "The selection has changed. Click 'Update Jacobian' to apply it."))
         elif data is None:
@@ -148,7 +148,7 @@ class PriorsCard(Card):
 
     def notes(self, sess):
         if page_state(sess)["results"] is None:
-            return [("info", "Enter a prior for each parameter.")]
+            return [("info", "Enter a prior for each parameter")]
         return []
 
 
@@ -266,7 +266,7 @@ def compute_jacobian():
     if s["source"] is None:
         abort(404)
     if not s["jacobian_params"]:
-        set_messages(s, "data", [("error", "Please select at least one parameter.")])
+        set_messages(s, "data", [("error", "Please select at least one parameter")])
         return render_page(sess)
     try:
         set_data(s, ic.model_jacobian(s["source"], s["jacobian_params"], s["jacobian_dparam"], s["data"]))
@@ -300,7 +300,7 @@ def finalize():
         except ValueError:
             errors.append(f"Each prior must be a number. Parameter {param} == '{s['priors'].get(param, '')}' is not")
     if not s["cases"]:
-        errors.append("Please add at least one case.")
+        errors.append("Please add at least one case")
     errors += [f"Please upload a CSV file for {c['name']}" for c in s["cases"]
                if c["method"] != "Manual" and c["csv"] is None]
     if errors:

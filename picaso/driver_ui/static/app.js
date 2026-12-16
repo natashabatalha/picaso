@@ -30,6 +30,8 @@ function renderPlots() {
   document.querySelectorAll(".plot[data-figure]").forEach((el) => {
     if (el.dataset.renderedId === el.dataset.figureId) return;
     const figure = JSON.parse(el.dataset.figure);
+    // on a window resize plotly forgets layout.height and takes the div's height instead, so pin the div to it
+    if (figure.layout.height) el.style.height = `${figure.layout.height}px`;
     Plotly.newPlot(el, figure.data, themed(figure.layout), { responsive: true, ...figure.config })
       .then(() => el.dispatchEvent(new CustomEvent("plot:rendered", { bubbles: true })));
     el.dataset.renderedId = el.dataset.figureId;
@@ -127,6 +129,35 @@ document.addEventListener("click", (event) => {
   if (!button) return;
   const group = button.parentElement;
   group.classList.toggle("open");
+});
+
+// ---------- sortable tables (load a planet) ----------
+// Each click on a header's sort button moves its column to the next of: smallest first, largest first,
+// unsorted (the server's order). Numeric columns (data-sort="number") sort on each cell's data-value;
+// the others sort on their text. Missing values ("") always go last.
+document.addEventListener("click", (event) => {
+  const button = event.target.closest(".sort-button");
+  if (!button) return;
+  const header = button.closest("th");
+  const table = header.closest("table");
+  const tbody = table.tBodies[0];
+  const index = [...header.parentElement.children].indexOf(header);
+  const numeric = header.dataset.sort === "number";
+  const next = { none: "ascending", ascending: "descending", descending: "none" }[header.getAttribute("aria-sort") || "none"];
+  table.querySelectorAll("thead th[aria-sort]").forEach((th) => th.setAttribute("aria-sort", "none"));
+  header.setAttribute("aria-sort", next);
+
+  const rows = [...tbody.rows];
+  rows.forEach((row, i) => { if (row.dataset.order === undefined) row.dataset.order = i; });
+  const key = (row) => { const cell = row.cells[index]; return cell.dataset.value ?? cell.textContent.trim(); };
+  const direction = next === "descending" ? -1 : 1;
+  rows.sort((a, b) => {
+    if (next === "none") return a.dataset.order - b.dataset.order;
+    const x = key(a), y = key(b);
+    if (x === "" || y === "") return (x === "") - (y === "");
+    return direction * (numeric ? x - y : x.localeCompare(y, undefined, { numeric: true }));
+  });
+  tbody.append(...rows);
 });
 
 // ---------- model-builder sidebar (spectrum and climate pages, templates/_builder.html) ----------

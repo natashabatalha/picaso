@@ -11,11 +11,11 @@
   {% if not valid %}
     <section class="card">
       {% if refdata %}
-        {{ notes([("error", "The path " ~ refdata ~ " does not appear to be a valid directory.")]) }}
+        {{ notes([("error", "The path " ~ refdata ~ " does not appear to be a valid directory")]) }}
       {% else %}
-        {{ notes([("warning", "The picaso_refdata environment variable is not set.")]) }}
+        {{ notes([("warning", "The picaso_refdata environment variable is not set")]) }}
       {% endif %}
-      <p class="hint">Set a valid directory first; the download data helper appears once it is set.</p>
+      <p class="hint">Set a valid directory first; the download data helper appears once it is set</p>
       <form hx-post="{{ url_for('refdata.set_refdata') }}">
         <div class="field">
           <label for="refdata-path">Path to your picaso reference data directory</label>
@@ -49,7 +49,7 @@
 
     <section class="card" id="download">
       <h2>Download data helper</h2>
-      <p class="hint">Open a category, pick a data product and choose where to save it.</p>
+      <p class="hint">Open a category, pick a data product and choose where to save it</p>
       {% if downloads_error %}{{ notes([("error", downloads_error)]) }}{% endif %}
       {% for category, targets in downloads.items() %}
         <details class="download-category">

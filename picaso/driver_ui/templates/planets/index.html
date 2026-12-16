@@ -36,10 +36,17 @@
     {% if results %}
       <div class="table-scroll">
         <table class="planet-table">
+          <colgroup>
+            <col class="col-planet"><col class="col-data">
+            {% for column in columns %}<col class="col-data">{% endfor %}
+            <col class="col-load">
+          </colgroup>
           <thead>
+            {# a sort button cycles its column: smallest first, largest first, then the original order (app.js) #}
             <tr>
-              <th>Planet</th><th>Host</th>
-              {% for column, (description, unit) in columns.items() %}<th>{{ description }} <span class="unit">[{{ unit }}]</span></th>{% endfor %}
+              <th aria-sort="none"><button type="button" class="sort-button">Planet</button></th>
+              <th aria-sort="none"><button type="button" class="sort-button">Host</button></th>
+              {% for column, (description, unit) in columns.items() %}<th aria-sort="none" data-sort="number" title="{{ description }} [{{ unit }}]"><button type="button" class="sort-button">{{ (abbreviations[column] or description)|safe }}<br><span class="unit">[{{ unit }}]</span></button></th>{% endfor %}
               <th>Load into</th>
             </tr>
           </thead>
@@ -48,7 +55,7 @@
               <tr>
                 <th scope="row">{{ planet.pl_name }}</th>
                 <td>{{ planet.hostname }}</td>
-                {% for column in columns %}<td>{{ "%.4g"|format(planet[column]) if planet[column] is not none else "–" }}</td>{% endfor %}
+                {% for column in columns %}<td data-value="{{ planet[column] if planet[column] is not none else '' }}">{{ "%.4g"|format(planet[column]) if planet[column] is not none else "–" }}</td>{% endfor %}
                 <td><div class="planet-actions">
                   {# plain form posts: the run page loads the planet, then redirects to itself #}
                   <form method="post" action="{{ url_for('spectrum.load_planet') }}">

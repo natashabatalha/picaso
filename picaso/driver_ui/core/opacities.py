@@ -116,7 +116,7 @@ def opacity_figure(path, molecules, continuum, temperatures, pressures, wave_ran
     notes = []
     if R and R >= info.native_R:
         notes.append(("warning", f"R={R:g} is not below the native resolution of this file (R~{info.native_R:,.0f}), "
-                                 "so the opacities are shown unresampled."))
+                                 "so the opacities are shown unresampled"))
         R = None
 
     traces = []  # (label, wno, opacity, is_continuum)
@@ -155,7 +155,7 @@ def opacity_figure(path, molecules, continuum, temperatures, pressures, wave_ran
     for name, (wno, y, err) in (observations or {}).items():
         keep = (wno >= 1e4 / wave_max) & (wno <= 1e4 / wave_min)
         if not keep.any():
-            notes.append(("warning", f"{name} has no data points between {wave_min:g} and {wave_max:g} μm."))
+            notes.append(("warning", f"{name} has no data points between {wave_min:g} and {wave_max:g} μm"))
         x = wno[keep] if xunit == "wavenumber" else 1e4 / wno[keep]
         fig.add_scatter(x=x, y=y[keep], name=name, mode="lines", line=dict(width=1, color="black"),
                         error_y=dict(type="data", array=err[keep], thickness=1, width=0, color="black"),

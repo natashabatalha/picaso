@@ -15,6 +15,19 @@ bp = Blueprint("planets", __name__, url_prefix="/planets")
 
 LIMIT = 50
 
+# short table headers (HTML) for the ARCHIVE_COLUMNS; the sidebar keeps the full descriptions
+ABBREVIATIONS = {
+    'pl_radj':   'R<sub>p</sub>',
+    'pl_bmassj': 'M<sub>p</sub>',
+    'pl_eqt':    'T<sub>eq</sub>',
+    'pl_orbper': 'P',
+    'sy_dist':   'd',
+    'st_rad':    'R<sub>&#9733;</sub>',
+    'st_teff':   'T<sub>eff</sub>',
+    'st_logg':   'logg',
+    'st_met':    '[Fe/H]',
+}
+
 
 def submitted_search():
     """(name, {column: (min, max)}, form values to redisplay, errors) from the query string."""
@@ -28,7 +41,7 @@ def submitted_search():
             try:
                 bounds.append(float(raw) if raw else None)
             except ValueError:
-                errors.append(f"{description} {end}imum must be a number.")
+                errors.append(f"{description} {end}imum must be a number")
                 bounds.append(None)
         if bounds != [None, None]:
             ranges[column] = tuple(bounds)
@@ -54,9 +67,9 @@ def index():
             messages.append(("error", f"Could not search the NASA Exoplanet Archive: {e}"))
     if results is not None:
         if not results:
-            messages.append(("info", "No planets match this search."))
+            messages.append(("info", "No planets match this search"))
         elif len(results) == LIMIT:
             messages.append(("info", f"Showing the first {LIMIT} matches, alphabetically. "
                                      "Narrow the search to see the others."))
-    return render_template("planets/index.html", columns=go.ARCHIVE_COLUMNS, values=values, results=results,
+    return render_template("planets/index.html", columns=go.ARCHIVE_COLUMNS, abbreviations=ABBREVIATIONS, values=values, results=results,
                            searched=searched, messages=messages)

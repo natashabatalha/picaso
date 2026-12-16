@@ -161,7 +161,7 @@ def render_page(root, submitted):
                 figures["spectrum"] = sonora.spectrum_figure(models, choices["R"],
                                                              (choices["wave_min"], choices["wave_max"]), choices["yscale"])
             else:
-                messages.append(("error", "The wavelength range needs 0 < minimum < maximum."))
+                messages.append(("error", "The wavelength range needs 0 < minimum < maximum"))
         choices["compare_labels"] = [(f, sonora.model_label(g, r)) for f, (g, r) in
                                      zip(choices["compare"], compare_models(root, choices))]
 

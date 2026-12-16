@@ -47,7 +47,7 @@ def notes(config, record):
     if not record:
         return []
     notes = [("success", f"Loaded {record['name']} from the NASA Exoplanet Archive: "
-                         f"{', '.join(_label(p) for p in record['filled']) or 'no values'}.")]
+                         f"{', '.join(_label(p) for p in record['filled']) or 'no values'}")]
     unedited = [(path, value) for path, value in record["missing"]
                 if (parent := _section(config, path[:-1])) is not None and _get(parent, path[-1]) == value]
     cleared = [_label(path) for path, value in unedited if value == ""]

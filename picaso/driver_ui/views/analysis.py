@@ -62,9 +62,9 @@ class DirectoryCard(Card):
             notes.append(("warning", "The uploaded config does not define retrieval_output in [InputOutput]. "
                                      "Please specify the directory below."))
         if a["retrieval_dir"] and not os.path.exists(a["retrieval_dir"]):
-            notes.append(("error", f"The path '{a['retrieval_dir']}' does not exist on this machine."))
+            notes.append(("error", f"The path '{a['retrieval_dir']}' does not exist on this machine"))
         if not a["config"].get("retrieval"):
-            notes.append(("error", "No 'retrieval' section found in the configuration."))
+            notes.append(("error", "No 'retrieval' section found in the configuration"))
         else:
             notes.append(("info", f"Parameters in retrieval: {analysis.parameters(a['config'])}"))
         return notes
@@ -116,7 +116,7 @@ class MaxLoglCard(Card):
             children.append(MultiChoice(
                 ("analysis", "contributions_selected"), a["contributions_selected"], a["contribution_options"],
                 label="Molecules to leave out",
-                hint="One spectrum is computed per molecule, with that molecule's opacity removed."))
+                hint="One spectrum is computed per molecule, with that molecule's opacity removed"))
         return Section(("contributions_card",), children)
 
     def update(self, sess, form):
@@ -162,7 +162,7 @@ class ExportCard(Card):
 
     def notes(self, sess):
         return [("info", "Generate and download a package of retrieval results including the xarray dataset, "
-                         "sample pickle, standard plots, the driver TOML and a quick look README.md with DOI info.")]
+                         "sample pickle, standard plots, the driver TOML and a quick look README.md with DOI info")]
 
 
 CARDS = [UploadCard(), DirectoryCard(), CornerCard(), MaxLoglCard(), BandsCard(), ExportCard()]
@@ -351,7 +351,7 @@ def generate_contributions():
     if not is_loaded(sess):
         abort(404)
     if not a["contributions_selected"]:
-        set_messages(a, "max_logl", [("warning", "Select at least one molecule to leave out.")])
+        set_messages(a, "max_logl", [("warning", "Select at least one molecule to leave out")])
         return render_page(sess)
     try:
         excluded = analysis.leave_one_out(a["config"], a["loaded"]["info"], a["contributions_selected"])

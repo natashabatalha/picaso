@@ -46,7 +46,7 @@ def number(name, errors, label):
     try:
         return float(raw)
     except ValueError:
-        errors.append(f"{label} must be a number.")
+        errors.append(f"{label} must be a number")
         return None
 
 
@@ -72,17 +72,17 @@ def submitted_choices(info):
         choices["wave_max"] = round(info.wave_max, 4)
 
     if not (choices["molecules"] or choices["continuum"]):
-        errors.append("Select at least one molecule or continuum species.")
+        errors.append("Select at least one molecule or continuum species")
     if not choices["temperatures"]:
-        errors.append("Select at least one temperature.")
+        errors.append("Select at least one temperature")
     if choices["molecules"] and not choices["pressures"]:
-        errors.append("Select at least one pressure.")
+        errors.append("Select at least one pressure")
     if choices["R"] is not None and choices["R"] <= 0:
-        errors.append("Resolution must be positive (leave it blank for the native resolution).")
+        errors.append("Resolution must be positive (leave it blank for the native resolution)")
     if choices["wave_min"] <= 0 or choices["wave_min"] >= choices["wave_max"]:
-        errors.append("The wavelength range needs 0 < minimum < maximum.")
+        errors.append("The wavelength range needs 0 < minimum < maximum")
     elif choices["wave_max"] < info.wave_min or choices["wave_min"] > info.wave_max:
-        errors.append(f"This file only covers {info.wave_min:.3g}-{info.wave_max:.3g} μm.")
+        errors.append(f"This file only covers {info.wave_min:.3g}-{info.wave_max:.3g} μm")
     return choices, errors
 
 
@@ -108,7 +108,7 @@ def load_data(obs):
         return None, []
     missing = [key for key in ("coord", "data", "error") if not obs[key]]
     if missing:
-        return None, [("error", f"Enter the {', '.join(missing)} name(s) to read the observational data.")]
+        return None, [("error", f"Enter the {', '.join(missing)} name(s) to read the observational data")]
     try:
         observations, notes = opacities.read_observations(
             [os.path.expanduser(f) for f in obs["filenames"]], obs["coord"], obs["data"], obs["error"],
@@ -116,7 +116,7 @@ def load_data(obs):
     except Exception as e:
         return None, [("error", f"Could not read the observational data: {e}")]
     if not observations:
-        return None, [("error", "No observational data was read.")]
+        return None, [("error", "No observational data was read")]
     return observations, notes
 
 
