@@ -287,3 +287,196 @@ def convert_sqlite_to_hdf5(
                             continuum_type="binary", opacity_unit="cm5", secondary_species=secondary
                         )
             tmp.replace(output)
+
+
+def _bracket(grid, values, nearest, *, pressure=False):
+    """Clamp to the tabulated domain. Nearest ties go to the lower knot."""
+    values = np.asarray(values, dtype=np.float64)
+    if values.ndim != 1 or not np.all(np.isfinite(values) & (values > 0)):
+        raise ValueError("Expected a vector of finite positive coordinates")
+    if not grid.size:
+        raise ValueError("No tabulated coordinates for this opacity")
+    values = np.clip(values, grid[0], grid[-1])
+    high = np.searchsorted(grid, values)
+    low = np.maximum(0, high - 1)
+    if nearest:
+        # PICASO uses distance in ln P and kelvin for nearest queries.
+        x = np.log(values) if pressure else values
+        axis = np.log(grid) if pressure else grid
+        indices = np.where(x - axis[low] <= axis[high] - x, low, high)
+        return [(indices, np.ones_like(values))]
+
+    transform = np.log10 if pressure else np.reciprocal
+    axis = transform(grid)
+    span = axis[high] - axis[low]
+    weight = np.divide(transform(values) - axis[low], span,
+                       out=np.zeros_like(values), where=span != 0)
+    return [(low, 1.0 - weight), (high, weight)]
+
+
+def _stencil(temperatures, temperature, nearest, pressures=None, pressure=None):
+    """Group contributions by source row so each spectrum is read only once."""
+    temps = _bracket(temperatures, temperature, nearest)
+    if pressures is None:
+        corners = [((it,), wt) for it, wt in temps]
+    else:
+        if np.shape(pressure) != np.shape(temperature):
+            raise ValueError("Pressure and temperature must have the same shape")
+        pres = _bracket(pressures, pressure, nearest, pressure=True)
+        corners = [((ip, it), wp * wt) for ip, wp in pres for it, wt in temps]
+    rows = {}
+    for indices, weights in corners:
+        for layer in np.flatnonzero(weights):
+            key = tuple(index[layer] for index in indices)
+            rows.setdefault(key, []).append((layer, weights[layer]))
+    return rows
+
+
+class OpacityFile:
+    """Read version 2 tables in PICASO's increasing wavenumber order.
+
+    Temperatures are in K, pressures in bar and wave_range in microns.
+    Out-of-range layer queries use the closest boundary. Only the required
+    rows and spectral interval are read. No open handle is sent to workers.
+    """
+
+    def __init__(self, path, wave_range=None, resample=1):
+        self.path = Path(path).resolve()
+        self._file = h5py.File(self.path, "r")
+        try:
+            self._read_header(wave_range, resample)
+        except Exception:
+            self.close()
+            raise
+
+    def close(self):
+        self._file.close()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.close()
+
+    def __getstate__(self):
+        state = vars(self).copy()
+        del state["_file"]
+        return state
+
+    def __setstate__(self, state):
+        self.__dict__.update(state)
+        self._file = h5py.File(self.path, "r")
+
+    def _read_header(self, wave_range, resample):
+        f = self._file
+        if "header/format_version" not in f or f["header/format_version"].asstr()[()] != FORMAT_VERSION:
+            raise ValueError("Expected version 2 HDF5 opacities. Reconvert the SQLite database.")
+        h = f["header"]
+        for field, expected in (
+            ("opacity_type", "molecular+continuum"), ("pressure_unit", "bar"),
+            ("temperature_unit", "kelvin"), ("wavelength_unit", "micron"),
+            ("molecular_unit", "cm2/molecule"),
+        ):
+            if h[field].asstr()[()] != expected:
+                raise ValueError(f"Expected {field}={expected}")
+        storage = h["storage_format"].asstr()[()]
+        if storage not in STORAGE_FORMATS:
+            raise ValueError(f"Unsupported storage_format {storage!r}")
+
+        def axis(name):
+            values = np.asarray(h[name][:], dtype=np.float64)
+            if (values.ndim != 1 or not np.all(np.isfinite(values) & (values > 0))
+                    or np.any(np.diff(values) <= 0)
+                    or (not values.size and name != "continuum_temperatures")):
+                raise ValueError(f"Invalid {name} axis")
+            return values
+
+        self.pressure = axis("pressure")
+        self.temperature = axis("temperature")
+        self.continuum_temperatures = axis("continuum_temperatures")
+        wave = axis("wavelength")
+        if not isinstance(resample, (int, np.integer)) or resample < 1:
+            raise ValueError("resample must be a positive integer")
+        # Anchor the stride at the lowest wavenumber before selecting a band.
+        indices = np.arange(wave.size - 1, -1, -resample)
+        if wave_range is not None:
+            indices = indices[(wave[indices] > min(wave_range)) & (wave[indices] < max(wave_range))]
+        if not indices.size:
+            raise ValueError("Requested wave_range does not overlap the resampled grid")
+        self._slice = slice(indices[-1], indices[0] + 1, resample)
+        self.wave = wave[indices]
+        self.wno = 1e4 / self.wave
+
+        def validate(group, shape):
+            names = h[group + "_names"].asstr()[:].tolist()
+            if len(names) != len(set(names)) or set(names) != set(f[group]):
+                raise ValueError(f"Inconsistent {group} names")
+            dtype = np.uint16 if storage == "log10_uint16" else np.float32
+            for name in names:
+                ds = f[group][name]
+                if ds.shape != shape or ds.dtype.type != dtype:
+                    raise ValueError(f"Invalid shape or encoding for {ds.name}")
+                if dtype == np.uint16:
+                    lo, hi = ds.attrs.get("y_min"), ds.attrs.get("y_max")
+                    if lo is None or hi is None or not (-np.inf < lo <= hi < np.inf):
+                        raise ValueError(f"Invalid quantization bounds for {ds.name}")
+            return names
+
+        self.molecules = validate("molecular", (self.pressure.size, self.temperature.size, wave.size))
+        processes = validate("continuum", (self.continuum_temperatures.size, wave.size))
+        if processes and not self.continuum_temperatures.size:
+            raise ValueError("Missing continuum temperatures")
+        self.continuum = {}
+        for name in processes:
+            attrs = f["continuum"][name].attrs
+            primary = attrs["primary_species"]
+            secondary = attrs.get("secondary_species")
+            expected = ("cross_section", "cm2/molecule") if secondary is None else ("binary", "cm5")
+            if (attrs["continuum_type"], attrs["opacity_unit"]) != expected:
+                raise ValueError(f"Invalid continuum type or unit for {name}")
+            # Core requests concatenated CIA partners and three special IDs.
+            key = name if secondary in (None, "e-") else primary + secondary
+            if key in self.continuum:
+                raise ValueError(f"Duplicate continuum key {key}")
+            self.continuum[key] = (name, primary, secondary)
+
+    def row(self, group, name, index):
+        """Return one decoded log10 spectrum in increasing wavenumber order."""
+        ds = self._file[group][name]
+        return decode_log10(ds, ds[(*index, self._slice)])[::-1]
+
+    def lookup(self, group, names, temperature, pressure=None, *, nearest=False, reuse=None):
+        """Interpolate log10 coefficients in inverse T and optionally log10 P.
+
+        The returned arrays are linear CGS coefficients, one row per layer.
+        A matching output buffer in reuse is overwritten.
+        """
+        if not len(names):
+            return {}
+        if group == "molecular":
+            rows = _stencil(self.temperature, temperature, nearest, self.pressure, pressure)
+        elif group == "continuum":
+            rows = _stencil(self.continuum_temperatures, temperature, nearest)
+        else:
+            raise ValueError(f"Unknown opacity group {group!r}")
+        shape = (len(temperature), self.wno.size)
+        result = {}
+        for key in names:
+            name = self.continuum[key][0] if group == "continuum" else key
+            ds = self._file[group][name]
+            out = None if reuse is None else reuse.get(key)
+            if out is None or out.shape != shape:
+                out = np.empty(shape, dtype=np.float64)
+            out.fill(0)
+            # Both encodings are affine in log10 opacity. Decode once after
+            # interpolation, keeping only one input spectrum in memory.
+            for index, targets in rows.items():
+                raw = ds[(*index, self._slice)][::-1]
+                for layer, weight in targets:
+                    out[layer] += raw * weight
+            if ds.dtype.type == np.uint16:
+                out *= (ds.attrs["y_max"] - ds.attrs["y_min"]) / 65535.0
+                out += ds.attrs["y_min"]
+            np.power(10., out, out=out)
+            result[key] = out
+        return result

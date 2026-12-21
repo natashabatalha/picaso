@@ -1716,7 +1716,11 @@ def opannection(
         are fetched from the resampled database.
         Options are:
         - ``'nearest'``: nearest-neighbor selection in PT space
-        - ``'linear'``: bilinear interpolation in PT space
+        - ``'linear'``: interpolate log opacity in log pressure and inverse temperature
+
+        Version 2 resampled HDF5 files also interpolate log continuum coefficients
+        in inverse temperature in linear mode. HDF5 queries outside the grid
+        use the closest boundary. SQLite retains nearest continuum lookup.
     ck_db : str 
         Can be: 
         - (required if method is preweighted) ASCII dir of ck file
@@ -1756,7 +1760,7 @@ def opannection(
         if resample != 1:
             if verbose:print("YOU ARE REQUESTING RESAMPLING!! This could degrade the precision of your spectral calculations so should be used with caution. If you are unsure check out this tutorial: https://natashabatalha.github.io/picaso/notebooks/10_ResamplingOpacities.html")
 
-        if filename_db.lower().endswith(('.h5', '.hdf5')):
+        if os.fspath(filename_db).lower().endswith(('.h5', '.hdf5')):
             opacityclass = RetrieveOpacitiesHDF5(
                 db_filename=filename_db,
                 raman_data=raman_db,

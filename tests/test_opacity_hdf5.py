@@ -1,4 +1,4 @@
-"""Small standalone SQLite fixtures for the version 2 opacity writer."""
+"""Small standalone SQLite fixtures for the version 2 opacity writer and reader."""
 
 from contextlib import closing
 from io import BytesIO
@@ -8,7 +8,7 @@ import h5py
 import numpy as np
 import pytest
 
-from picaso.opacity_hdf5 import convert_sqlite_to_hdf5, decode_log10
+from picaso.opacity_hdf5 import OpacityFile, convert_sqlite_to_hdf5, decode_log10
 
 
 def blob(values):
@@ -205,3 +205,133 @@ def test_small_real_database(tmp_path):
         assert set(file["continuum"]) == {"H2-H2", "H2-He"}
         assert file["molecular/H2O"].shape == (20, 12, 1719)
         assert np.all(np.diff(file["header/wavelength"][:]) > 0)
+
+
+@pytest.mark.parametrize("storage", ["log10_uint16", "log10_float32"])
+def test_reader_interpolation(database, tmp_path, storage):
+    # Bilinear in log pressure and inverse temperature, including the cross term.
+    def log_sigma(p, t):
+        x, y = np.log10(p), 300 / t
+        return -25 + x + 2 * y + x * y
+
+    for p in (0.01, 5.):
+        for t in (300, 475, 900):
+            data = 10**log_sigma(p, t) * np.array([1., 10., 0.1])
+            change(database, "UPDATE molecular SET opacity=? WHERE pressure=? AND temperature=?",
+                   (blob(data), p, t))
+    output = tmp_path / "tables.h5"
+    convert_sqlite_to_hdf5(database, output, storage_format=storage)
+    with OpacityFile(output) as tables:
+        np.testing.assert_array_equal(tables.wno, [2000., 5000., 10000.])
+        p = np.array([5., .01, 5., .01, 5., .01, .3, .001, 100.])
+        t = np.array([900., 900., 475., 475., 300., 300., 410., 100., 2000.])
+        ref = log_sigma(np.clip(p, .01, 5.), np.clip(t, 300., 900.))
+        got = tables.lookup("molecular", ["CO"], t, p)["CO"]
+        tol = 0.00008 if storage == "log10_uint16" else 1.1e-6
+        np.testing.assert_allclose(np.log10(got), ref[:, None] + [-1., 0., 1.], atol=tol, rtol=0)
+
+        # 800 K is halfway between 600 and 1200 K in reciprocal temperature.
+        # H2- contains k_B T after conversion, so expect the geometric mean.
+        cont = tables.lookup("continuum", ["H2-"], [800., 1200., 500.])["H2-"]
+        expected = 1e-26 * 1.380649e-16 * np.array([np.sqrt(600 * 1200), 1200, 600])
+        np.testing.assert_allclose(cont[:, 1], expected, rtol=.002, atol=0)
+
+
+def test_nearest_reuse_and_slicing(database, tmp_path):
+    output = tmp_path / "nearest.h5"
+    convert_sqlite_to_hdf5(database, output, storage_format="log10_float32")
+    with OpacityFile(output, wave_range=(1.5, 5.5)) as tables:
+        np.testing.assert_array_equal(tables.wave, [5., 2.])
+        # 0.5 bar is closer to 5 than 0.01 in log P. 675 K is closer to 475 in K.
+        first = tables.lookup("molecular", ["H2O"], [675.], [.5], nearest=True)
+        np.testing.assert_allclose(first["H2O"][0], 5 * 475e-27 * np.array([10., 1.]), rtol=3e-6)
+        second = tables.lookup("molecular", ["H2O"], [300.], [.01], nearest=True, reuse=first)
+        assert first["H2O"] is second["H2O"]
+        np.testing.assert_allclose(second["H2O"][0], .01 * 300e-27 * np.array([10., 1.]), rtol=3e-6)
+        with pytest.raises(ValueError, match="positive"):
+            tables.lookup("molecular", ["CO"], [0.], [1.])
+    with pytest.raises(ValueError, match="overlap"):
+        OpacityFile(output, wave_range=(10., 20.))
+
+
+def test_singleton_axes(database, tmp_path):
+    change(database, "DELETE FROM molecular WHERE pressure > 1 OR temperature != 475")
+    change(database, "DELETE FROM continuum WHERE temperature != 600")
+    output = tmp_path / "single.h5"
+    convert_sqlite_to_hdf5(database, output)
+    with OpacityFile(output) as tables:
+        result = tables.lookup("molecular", ["CO"], [100., 900.], [1., 100.])
+        np.testing.assert_allclose(result["CO"], 1e-20, rtol=1e-12, atol=0)
+        cont = tables.lookup("continuum", ["H2He"], [50., 800.])
+        np.testing.assert_array_equal(cont["H2He"][0], cont["H2He"][1])
+
+
+@pytest.mark.parametrize("error", ["version", "unit", "grid", "bounds", "manifest"])
+def test_reject_bad_header(database, tmp_path, error):
+    output = tmp_path / "bad.h5"
+    convert_sqlite_to_hdf5(database, output)
+    with h5py.File(output, "r+") as f:
+        if error == "version":
+            del f["header/format_version"]
+        elif error == "unit":
+            f["continuum/H-ff"].attrs["opacity_unit"] = "cm-1 amagat-2"
+        elif error == "grid":
+            f["header/temperature"][1] = 0
+        elif error == "bounds":
+            del f["molecular/CO"].attrs["y_min"]
+        elif error == "manifest":
+            del f["molecular/CO"]
+    with pytest.raises(ValueError):
+        OpacityFile(output)
+
+
+def test_inspection_helpers(database, tmp_path):
+    from picaso import opacity_factory as factory
+
+    path = tmp_path / "converted.h5"
+    factory.convert_sqlite_to_hdf5(database, path, storage_format="log10_float32")
+    molecules, pairs = factory.molecular_avail(path)
+    assert molecules == ["CO", "H2O"]
+    assert pairs[-1] == (5, 5., 900.)
+    processes, temperatures = factory.continuum_avail(path)
+    assert set(processes) == {"H2He", "H2H2", "H-bf", "H-ff", "H2-"}
+    assert temperatures == [600., 1200.]
+    mol = factory.get_molecular(path, ["H2O"], [899.], [4.9])
+    cont = factory.get_continuum(path, ["H2-"], [1199.])
+    for data in (mol, cont):
+        np.testing.assert_array_equal(data["wavenumber"], [2000., 5000., 10000.])
+    assert mol["H2O"][900.][5.][1] == pytest.approx(5 * 900e-27, rel=4e-6, abs=0)
+    assert cont["H2-"][1200.][1] == pytest.approx(1e-26 * 1.380649e-16 * 1200., rel=5e-6, abs=0)
+
+
+@pytest.mark.parametrize("method", ["nearest", "linear"])
+def test_solver_adapter_units(database, tmp_path, method):
+    """The solver consumes native PICASO coefficients even between knots."""
+    from types import SimpleNamespace
+    from picaso import justdoit as jdi
+
+    # A varying H2- coefficient separates interpolation of the source
+    # coefficient from interpolation of its temperature-dependent CGS factor.
+    change(database, "UPDATE continuum SET opacity=? WHERE molecule='H2-' AND temperature=1200",
+           (blob([4e-26, 0., 2e-26]),))
+    path = tmp_path / "solver.h5"
+    convert_sqlite_to_hdf5(database, path, storage_format="log10_float32")
+    t = np.array([500., 600., 800., 1200., 1500.])
+    atm = SimpleNamespace(
+        layer={"pressure": np.full(t.size, 1e6), "temperature": t},
+        c=SimpleNamespace(pconv=1e6), molecules=["CO"],
+        continuum_molecules=[("H2", "He"), ("H2", "H2"), ("H-", "bf"), ("H-", "ff"), ("H2-", "")],
+    )
+    op = jdi.opannection(filename_db=path, query_method=method, verbose=False)
+    try:
+        # Check the middle spectral channel on both fresh and reused arrays.
+        for _ in range(2):
+            op.get_opacities(atm)
+            np.testing.assert_allclose(op.molecular_opa["CO"], 1e-20 * 6.02214086e23)
+            for key, expected in {"H2He": 1e-4, "H2H2": 1e-3, "H-bf": 1e-17, "H-ff": 1e-39}.items():
+                np.testing.assert_allclose(op.continuum_opa[key][:, 1], expected, rtol=1e-5, atol=0)
+            mid = 2. if method == "linear" else 1.
+            expected = 1e-26 * np.array([1., 1., mid, 4., 4.])
+            np.testing.assert_allclose(op.continuum_opa["H2-"][:, 1], expected, rtol=1e-5, atol=0)
+    finally:
+        op.close()

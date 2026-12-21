@@ -14,7 +14,7 @@
 # ---
 
 # %% [markdown]
-# # HDF5 Opacity Database Suport
+# # HDF5 Opacity Database Support
 #
 # ``PICASO`` is moving away from SQLite and toward HDF5. Currently, this notebook tutorial shows users how to: 
 # - transfer their existing SQLite database to HDF5 (the support for doing this includes options to decrease the float precision of the data to drastically reduce memory by ~factor of 2). 
@@ -31,10 +31,13 @@ jpi.output_notebook()
 # %% [markdown]
 # ## Transfer SQLite data to HDF5 format
 #
-# Some new parameters to consider for the function below: 
+# Version 2 uses separate pressure and temperature axes. Each molecular
+# species must have one row at every pressure and temperature combination.
+# Convert older HDF5 files again from their original SQLite databases.
 #
-# - `compression` and `shuffle`: When lzf + shuffle compression is used, this decreases resampled opacity file sizes by a factor of 10.
-# - `storage_format`: HDF5 files can store opacities in two different formats: log10_uint16 and log10_float32. The log10_uint16 approach saves log10 opacities using unsigned 16 bit integers which will degrade accuracy by  < 0.04% in core tests (reflected + transmission + thermal). We do not guarantee that as the ceiling. We encourage users to test for their case of interest. 
+# The default `log10_uint16` quantizes each table independently. Choose
+# `log10_float32` to store log opacity directly. Both formats support
+# LZF compression and byte shuffling.
 
 # %%
 #lets convert your default opacity file (note this will not delete or overwrite your default)
@@ -49,7 +52,8 @@ opa.convert_sqlite_to_hdf5(
     storage_format="log10_uint16",
     chunks=(1, 4096),
     molecular_log10_floor=1e-50,
-    continuum_log10_floor=1e-100,
+    cross_section_log10_floor=1e-50,
+    binary_log10_floor=1e-150,
     verbose=True,
 )
 
@@ -57,9 +61,10 @@ opa.convert_sqlite_to_hdf5(
 # ## How to Query the Database
 
 # %%
-opanxn = jdi.opannection()
-#this is where your opacity file should be located if you've set your environments correctly
-db_filename = opanxn.db_filename
+db_filename = new_hdf5_filename
+# Linear lookup interpolates log opacity in inverse temperature and, for
+# molecules, log pressure. Requests outside the grid use the nearest boundary.
+opanxn = jdi.opannection(filename_db=db_filename, query_method="linear")
 
 # %% [markdown]
 # ### What version db are you using ?
@@ -73,7 +78,7 @@ opa.get_metadata_item(db_filename, 'version'),opa.get_metadata_item(db_filename,
 # ### What Species, Pressures and Temperatures are Available
 
 # %%
-molecules, pt_pairs = opa.molecular_avail(new)
+molecules, pt_pairs = opa.molecular_avail(db_filename)
 
 # %%
 print(molecules)
@@ -100,7 +105,7 @@ data.keys()
 data['H2O'].keys()
 
 # %%
-data['H2O'][400.0].keys() #in this case we had the exact point (1.0 bar)
+data['H2O'][min(data['H2O'])].keys()
 
 # %%
 Spectral11  = jpi.pals.Spectral11
@@ -124,9 +129,10 @@ molecules, temperatures = opa.continuum_avail(db_filename)
 print(molecules)
 
 # %% [markdown]
-# Note: The continuum is perhaps the most "hard-coded" aspect of this code. If you want to add new continuum molecules you must also update this part of `picaso`:
-#
-# https://github.com/natashabatalha/picaso/blob/8ae68dfb0bd7c876f5f4fe7ee1d2ac00366d15ef/picaso/atmsetup.py#L313
+# HDF5 binary coefficients such as H₂–He are in cm⁵. Multiply by both
+# number densities to get absorption per cm. Single-absorber cross sections
+# such as H⁻ bound-free are in cm². The inspection functions return the
+# nearest tabulated values, independent of the solver's query method.
 
 # %%
 data  = opa.get_continuum(db_filename, ['H2He'], list(temperature))
@@ -139,8 +145,8 @@ data['H2He'].keys()
 
 # %%
 
-f = jpi.figure(y_axis_type='log',height=300,y_range=[1e-15,1e-5],
-          y_axis_label='Cross Section (cm-1 amagat-2)', x_axis_label='Micron')
+f = jpi.figure(y_axis_type='log',height=300,
+          y_axis_label='Binary coefficient (cm⁵)', x_axis_label='Micron')
 for T , C in zip(list(data['H2He'].keys())[::2], Spectral11):
     x,y = jdi.mean_regrid(data['wavenumber'],data['H2He'][T], R=200)
     f.line(1e4/x,y, color=C,legend_label=str(T))
