@@ -2,6 +2,7 @@
 
 from contextlib import closing
 from io import BytesIO
+import pickle
 import sqlite3
 
 import h5py
@@ -252,6 +253,19 @@ def test_nearest_reuse_and_slicing(database, tmp_path):
             tables.lookup("molecular", ["CO"], [0.], [1.])
     with pytest.raises(ValueError, match="overlap"):
         OpacityFile(output, wave_range=(10., 20.))
+
+
+@pytest.mark.parametrize("chunk_size", [1, 3])
+def test_resampled_lookup_after_pickle(database, tmp_path, chunk_size):
+    output = tmp_path / "stride.h5"
+    convert_sqlite_to_hdf5(database, output, chunks=(1, chunk_size))
+    with OpacityFile(output) as full, OpacityFile(output, resample=2) as sampled:
+        sampled.lookup("molecular", ["H2O"], [400.], [.2])
+        state = pickle.dumps(sampled)
+        expected = full.lookup("molecular", ["H2O"], [700.], [.3])["H2O"]
+    with pickle.loads(state) as worker:
+        result = worker.lookup("molecular", ["H2O"], [700.], [.3])["H2O"]
+        np.testing.assert_allclose(result, expected[:, ::2], rtol=1e-12, atol=0)
 
 
 def test_singleton_axes(database, tmp_path):

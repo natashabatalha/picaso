@@ -14,6 +14,7 @@ import sqlite3
 from tempfile import TemporaryDirectory
 
 import h5py
+from numba import njit
 import numpy as np
 
 
@@ -332,6 +333,13 @@ def _stencil(temperatures, temperature, nearest, pressures=None, pressure=None):
     return rows
 
 
+@njit(cache=True)
+def _accumulate(out, raw, weight):
+    """Add one weighted row without allocating a float64 temporary."""
+    for i in range(out.size):
+        out[i] += raw[i] * weight
+
+
 class OpacityFile:
     """Read version 2 tables in PICASO's increasing wavenumber order.
 
@@ -343,6 +351,7 @@ class OpacityFile:
     def __init__(self, path, wave_range=None, resample=1):
         self.path = Path(path).resolve()
         self._file = h5py.File(self.path, "r")
+        self._datasets = {}
         try:
             self._read_header(wave_range, resample)
         except Exception:
@@ -350,6 +359,7 @@ class OpacityFile:
             raise
 
     def close(self):
+        self._datasets.clear()
         self._file.close()
 
     def __enter__(self):
@@ -360,12 +370,13 @@ class OpacityFile:
 
     def __getstate__(self):
         state = vars(self).copy()
-        del state["_file"]
+        del state["_file"], state["_datasets"]
         return state
 
     def __setstate__(self, state):
         self.__dict__.update(state)
         self._file = h5py.File(self.path, "r")
+        self._datasets = {}
 
     def _read_header(self, wave_range, resample):
         f = self._file
@@ -463,20 +474,32 @@ class OpacityFile:
         result = {}
         for key in names:
             name = self.continuum[key][0] if group == "continuum" else key
-            ds = self._file[group][name]
+            # Keep HDF5's decompressed chunk cache alive across lookups.
+            if (group, name) not in self._datasets:
+                self._datasets[group, name] = self._file[group][name]
+            ds = self._datasets[group, name]
             out = None if reuse is None else reuse.get(key)
             if out is None or out.shape != shape:
                 out = np.empty(shape, dtype=np.float64)
             out.fill(0)
             # Both encodings are affine in log10 opacity. Decode once after
             # interpolation, keeping only one input spectrum in memory.
+            # When every chunk is needed, read a contiguous span and
+            # stride in memory. The endpoints are already grid aligned.
+            band = self._slice
+            step = band.step
+            if ds.chunks and step < ds.chunks[-1]:
+                band = slice(band.start, band.stop)
+            else:
+                step = 1
             for index, targets in rows.items():
-                raw = ds[(*index, self._slice)][::-1]
+                raw = ds[(*index, band)][::-step]
                 for layer, weight in targets:
-                    out[layer] += raw * weight
+                    _accumulate(out[layer], raw, weight)
             if ds.dtype.type == np.uint16:
                 out *= (ds.attrs["y_max"] - ds.attrs["y_min"]) / 65535.0
                 out += ds.attrs["y_min"]
-            np.power(10., out, out=out)
+            out *= np.log(10.)
+            np.exp(out, out=out)
             result[key] = out
         return result
