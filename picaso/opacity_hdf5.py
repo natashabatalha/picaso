@@ -213,9 +213,9 @@ def convert_sqlite_to_hdf5(
     shuffle=True,
     storage_format="log10_uint16",
     chunks=(1, 4096),
-    molecular_log10_floor=1e-50,
-    cross_section_log10_floor=1e-50,
-    binary_log10_floor=1e-150,
+    molecular_floor=1e-50,
+    cross_section_floor=1e-50,
+    binary_floor=1e-150,
     verbose=True,
 ):
     """Convert a resampled PICASO SQLite database to version 2 HDF5.
@@ -230,9 +230,9 @@ def convert_sqlite_to_hdf5(
     if storage_format not in STORAGE_FORMATS:
         raise ValueError(f"Unsupported storage_format {storage_format!r}")
     floors = {
-        "molecular_log10_floor": molecular_log10_floor,
-        "cross_section_log10_floor": cross_section_log10_floor,
-        "binary_log10_floor": binary_log10_floor,
+        "molecular_floor": molecular_floor,
+        "cross_section_floor": cross_section_floor,
+        "binary_floor": binary_floor,
     }
     for key, value in floors.items():
         if not np.isfinite(value) or value <= 0:
@@ -273,12 +273,12 @@ def convert_sqlite_to_hdf5(
                 )
                 mol = file.create_group("molecular")
                 for name in sorted(molecular):
-                    write_species(mol, name, molecular[name], pt, 1.0, molecular_log10_floor)
+                    write_species(mol, name, molecular[name], pt, 1.0, molecular_floor)
 
                 cont = file.create_group("continuum")
                 for name in sorted(processes):
                     rows, primary, secondary, factor = processes[name]
-                    floor = cross_section_log10_floor if secondary is None else binary_log10_floor
+                    floor = cross_section_floor if secondary is None else binary_floor
                     ds = write_species(cont, name, rows, ct, factor, floor)
                     ds.attrs["primary_species"] = primary
                     if secondary is None:

@@ -83,7 +83,9 @@ def test_conversion(database, tmp_path, storage):
             np.testing.assert_array_equal(h[key][:], values)
         for group in ("molecular", "continuum"):
             assert list(h[group + "_names"].asstr()[:]) == sorted(file[group])
-        assert h["binary_log10_floor"][()] == 1e-150
+        assert h["molecular_floor"][()] == 1e-50
+        assert h["cross_section_floor"][()] == 1e-50
+        assert h["binary_floor"][()] == 1e-150
         water = file["molecular/H2O"]
         assert water.chunks == (1, 1, 3)
         assert water.compression == "lzf" and water.shuffle
@@ -127,8 +129,8 @@ def test_options(database, tmp_path, chunks):
     change(database, "DROP TABLE metadata")
     output = tmp_path / "custom.h5"
     convert_sqlite_to_hdf5(database, output, compression=None, shuffle=False, chunks=chunks,
-                           molecular_log10_floor=1e-45, cross_section_log10_floor=1e-40,
-                           binary_log10_floor=1e-90)
+                           molecular_floor=1e-45, cross_section_floor=1e-40,
+                           binary_floor=1e-90)
     with h5py.File(output) as file:
         assert "metadata" not in file
         assert file["molecular/H2O"].chunks == (1, 1, 2)
@@ -169,7 +171,7 @@ def test_failed_write_preserves_previous_output(database, tmp_path, values):
 def test_invalid_inputs(database, tmp_path):
     with pytest.raises(ValueError, match="different files"):
         convert_sqlite_to_hdf5(database, database)
-    for options in [dict(storage_format="bad"), dict(binary_log10_floor=0), dict(chunks=(0, 2))]:
+    for options in [dict(storage_format="bad"), dict(binary_floor=0), dict(chunks=(0, 2))]:
         with pytest.raises(ValueError):
             convert_sqlite_to_hdf5(database, tmp_path / "bad.h5", **options)
     change(database, "UPDATE header SET wavenumber_grid=?", (blob([1., 2., 1.]),))
