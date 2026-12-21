@@ -55,12 +55,12 @@ def check_log(dataset, expected, storage):
     expected = np.asarray(expected)
     if storage == "log10_float32":
         assert dataset.dtype == np.float32
-        assert "y_min" not in dataset.attrs and "y_max" not in dataset.attrs
+        assert "log10_min" not in dataset.attrs and "log10_max" not in dataset.attrs
         np.testing.assert_array_equal(dataset[:], expected.astype("f4"))
     else:
         assert dataset.dtype == np.uint16
-        assert dataset.attrs["y_min"] == pytest.approx(expected.min())
-        assert dataset.attrs["y_max"] == pytest.approx(expected.max())
+        assert dataset.attrs["log10_min"] == pytest.approx(expected.min())
+        assert dataset.attrs["log10_max"] == pytest.approx(expected.max())
         tolerance = np.ptp(expected) / (2 * 65535) + 1e-12
         np.testing.assert_allclose(decode_log10(dataset, dataset[:]), expected,
                                    atol=tolerance, rtol=0)
@@ -137,9 +137,9 @@ def test_options(database, tmp_path, chunks):
         assert file["continuum/H2-He"].chunks == (1, 2)
         assert file["molecular/H2O"].compression is None
         assert not file["molecular/H2O"].shuffle
-        assert file["molecular/H2O"].attrs["y_min"] == -45
-        assert file["continuum/H-bf"].attrs["y_min"] == -40
-        assert file["continuum/H-ff"].attrs["y_min"] == -90
+        assert file["molecular/H2O"].attrs["log10_min"] == -45
+        assert file["continuum/H-bf"].attrs["log10_min"] == -40
+        assert file["continuum/H-ff"].attrs["log10_min"] == -90
 
 
 @pytest.mark.parametrize(("sql", "message"), [
@@ -294,7 +294,7 @@ def test_reject_bad_header(database, tmp_path, error):
         elif error == "grid":
             f["header/temperature"][1] = 0
         elif error == "bounds":
-            del f["molecular/CO"].attrs["y_min"]
+            del f["molecular/CO"].attrs["log10_min"]
         elif error == "manifest":
             del f["molecular/CO"]
     with pytest.raises(ValueError):

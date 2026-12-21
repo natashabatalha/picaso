@@ -133,7 +133,7 @@ def decode_log10(dataset, values):
         return values
     if dataset.dtype.type != np.uint16:
         raise ValueError(f"Unsupported opacity dtype {dataset.dtype}")
-    low, high = dataset.attrs["y_min"], dataset.attrs["y_max"]
+    low, high = dataset.attrs["log10_min"], dataset.attrs["log10_max"]
     return low + (high - low) * (values / 65535.0)
 
 
@@ -169,7 +169,7 @@ def _write_log_table(group, name, data, storage, chunks, filters):
     )
     if quantize:
         low, high = data.min(), data.max()
-        dataset.attrs.update(y_min=low, y_max=high)
+        dataset.attrs.update(log10_min=low, log10_max=high)
         if high != low:
             data -= low
             data /= high - low
@@ -428,7 +428,7 @@ class OpacityFile:
                 if ds.shape != shape or ds.dtype.type != dtype:
                     raise ValueError(f"Invalid shape or encoding for {ds.name}")
                 if dtype == np.uint16:
-                    lo, hi = ds.attrs.get("y_min"), ds.attrs.get("y_max")
+                    lo, hi = ds.attrs.get("log10_min"), ds.attrs.get("log10_max")
                     if lo is None or hi is None or not (-np.inf < lo <= hi < np.inf):
                         raise ValueError(f"Invalid quantization bounds for {ds.name}")
             return names
@@ -497,8 +497,8 @@ class OpacityFile:
                 for layer, weight in targets:
                     _accumulate(out[layer], raw, weight)
             if ds.dtype.type == np.uint16:
-                out *= (ds.attrs["y_max"] - ds.attrs["y_min"]) / 65535.0
-                out += ds.attrs["y_min"]
+                out *= (ds.attrs["log10_max"] - ds.attrs["log10_min"]) / 65535.0
+                out += ds.attrs["log10_min"]
             out *= np.log(10.)
             np.exp(out, out=out)
             result[key] = out
