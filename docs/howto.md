@@ -15,6 +15,7 @@ Climate from climate.toml <notebooks/J_driver&retrievals/6_Climate.py>
 :maxdepth: 1
 
 Query Opacities <notebooks/G_opacities/1_QueryOpacities.py>
+Resampled HDF5 Opacities <notebooks/G_opacities/5_HDF5Opacity.py>
 Opacity Factory: Creating Custom Databases <notebooks/G_opacities/2_CreatingOpacityDb.py>
 What Resampling do I Need? <notebooks/G_opacities/3_ResamplingOpacities.py>
 Using Correlated-K Tables <notebooks/G_opacities/4_CorrelatedKTables.py>

@@ -115,6 +115,12 @@ picaso\.opacity\_factory module
     :undoc-members:
     :show-inheritance:
 
+picaso\.opacity\_hdf5 module
+----------------------------
+
+.. automodule:: picaso.opacity_hdf5
+    :members: convert_sqlite_to_hdf5, OpacityFile
+
 picaso\.optics module
 ---------------------
 

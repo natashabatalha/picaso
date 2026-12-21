@@ -304,3 +304,40 @@ def test_delta_eddington_does_nothing_without_forward_scattering(mini_opacity):
     unscaled = optical_depths(atm, mini_opacity, delta_eddington=False)
     for i in range(4):
         np.testing.assert_array_equal(scaled[i], unscaled[i])
+
+
+@pytest.mark.parametrize("method", ["nearest", "linear"])
+def test_resampled_hdf5_matches_sqlite_at_knots(tmp_path, method):
+    import pickle
+    from picaso import opacity_factory as factory
+    from picaso.optics import compute_opacity_legacy
+
+    path = tmp_path / "mini.h5"
+    factory.convert_sqlite_to_hdf5(MINI_OPACITY_DB, path, storage_format="log10_float32")
+    options = dict(wave_range=[1.1, 4.9], resample=7, query_method=method, verbose=False)
+    sql = jdi.opannection(filename_db=str(MINI_OPACITY_DB), **options)
+    hdf = jdi.opannection(filename_db=path, **options)
+    try:
+        np.testing.assert_allclose(hdf.wno, sql.wno, rtol=2e-15)
+        baseline = per_layer_by_species(atmosphere(sql, DECADE_LEVELS, 1000.), sql)
+        atm = atmosphere(hdf, DECADE_LEVELS, 1000.)
+        current = per_layer_by_species(atm, hdf)
+        legacy = compute_opacity_legacy(atm, hdf, test_mode=None, raman=NO_RAMAN, return_mode=True)
+        for name in ("H2H2", "H2He", "H2O"):
+            np.testing.assert_allclose(current[name], baseline[name], rtol=3e-5, atol=1e-20)
+            np.testing.assert_allclose(legacy[name], current[name], rtol=1e-12)
+        # Workers must open their own file and survive closure in the parent.
+        worker = pickle.loads(pickle.dumps(hdf))
+    finally:
+        hdf.close()
+    try:
+        worker.get_opacities(atm)
+        before = layer_arrays(atm, worker)
+        after = layer_arrays(atm, worker, free_opacities=True)
+        for a, b in zip(before, after):
+            np.testing.assert_allclose(a, b)
+        assert not worker.molecular_opa and not worker.continuum_opa
+        worker.get_opacities(atm)
+        assert "H2H2" in worker.continuum_opa
+    finally:
+        worker.close()

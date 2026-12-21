@@ -11,6 +11,7 @@ import plotly.express as px
 from plotly.subplots import make_subplots
 
 from picaso import opacity_factory as opa
+from picaso.opacity_hdf5 import OpacityFile as HDF5Tables
 
 MOLECULAR_UNIT = "cm<sup>2</sup>/molecule"
 CONTINUUM_UNIT = "cm<sup>-1</sup> amagat<sup>-2</sup>"
@@ -54,8 +55,8 @@ def _describe(path, mtime):
 
 def wavenumber_grid(path):
     if h5py.is_hdf5(path):
-        with h5py.File(path, "r") as f:
-            return np.asarray(f["header/wavenumber_grid"][:])
+        with HDF5Tables(path) as tables:
+            return tables.wno
     cur, conn = opa.open_local(path)
     try:
         cur.execute("SELECT wavenumber_grid FROM header")
@@ -105,8 +106,8 @@ def opacity_figure(path, molecules, continuum, temperatures, pressures, wave_ran
     Plotly figure of the requested cross sections, plus a list of (level, message) notes.
 
     Molecules are drawn for every temperature/pressure combination, at the nearest grid point.
-    Continuum (CIA) opacities have no pressure dependence and different units, so they go on a
-    second y axis, once per temperature.
+    Continuum opacities are plotted once per temperature. HDF5 cross sections
+    share the molecular axis. Binary coefficients use a separate scale.
 
     `observations` ({name: (wavenumber, y, error)}, see read_observations) are drawn in a panel
     half the height of the cross sections, directly above them on a shared x axis.
@@ -128,12 +129,18 @@ def opacity_figure(path, molecules, continuum, temperatures, pressures, wave_ran
                 for p in sorted(data[mol][t]):
                     wno, y = resample(np.asarray(data["wavenumber"]), np.asarray(data[mol][t][p]), wave_min, wave_max, R)
                     traces.append((f"{mol} at {t:g} K {p:g} bar", wno, y, False))
+    continuum_unit = CONTINUUM_UNIT
     if continuum:
+        cross_sections = set()
+        if h5py.is_hdf5(path):
+            continuum_unit = "cm<sup>5</sup>"
+            with HDF5Tables(path) as tables:
+                cross_sections = {k for k, (_, _, partner) in tables.continuum.items() if partner is None}
         data = opa.get_continuum(path, list(continuum), list(temperatures))
         for spec in continuum:
             for t in sorted(data.get(spec, {})):
                 wno, y = resample(np.asarray(data["wavenumber"]), np.asarray(data[spec][t]), wave_min, wave_max, R)
-                traces.append((f"{spec} at {t:g} K", wno, y, True))
+                traces.append((f"{spec} at {t:g} K", wno, y, spec not in cross_sections))
 
     has_continuum = any(c for *_, c in traces)
     has_molecular = any(not c for *_, c in traces)
@@ -167,7 +174,7 @@ def opacity_figure(path, molecules, continuum, temperatures, pressures, wave_ran
     if has_molecular:
         fig.update_yaxes(title=f"Cross section [{MOLECULAR_UNIT}]", secondary_y=False, row=row, col=1)
     if has_continuum:
-        fig.update_yaxes(title=f"Continuum [{CONTINUUM_UNIT}]", secondary_y=has_molecular, showgrid=not has_molecular,
+        fig.update_yaxes(title=f"Continuum [{continuum_unit}]", secondary_y=has_molecular, showgrid=not has_molecular,
                          row=row, col=1)
     if observations:
         fig.update_yaxes(title=data_label, row=1, col=1)
