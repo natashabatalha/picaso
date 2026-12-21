@@ -16,11 +16,9 @@
 # %% [markdown]
 # # Querying Opacities
 #
-# ``PICASO`` currently includes several different flavors of opacity database on Zenodo (incl different Rs, molecules, wavelength ranges). 
-#
-# We chose those use `sqlite3` for our database because of it's 1) user-friendliness, 2) speed, 3) scalability, 4) compatibility with parallel programming. In 2019, we tried out various other methods as well-- `json`, `hdf5`, `ascii`, `sqlalchemy`-- but `sqlite3` was truly better for this specific problem. Having revisited this problem recently `hdf5` has now outpaced `sqlite3` in terms of storage and performance. Therefore in future PICASO v5 we will move away from `sqlite3` and toward `hdf5` which has a much larger user base now. 
-#
-# In this tutorial you wil learn how to quickly grab any opacity data
+# This tutorial queries a resampled SQLite database. PICASO also reads
+# version 2 HDF5 files. See the HDF5 opacity guide for conversion and
+# the units returned by continuum queries.
 
 # %%
 from picaso import justplotit as jpi

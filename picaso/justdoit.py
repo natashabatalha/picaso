@@ -1697,9 +1697,9 @@ def opannection(
         Subset of wavelength range for which to run models for 
         Default : None, which pulls entire grid 
     filename_db : str 
-        Filename of opacity database to query from 
-        Default is none which pulls opacity file that 
-        comes with distribution 
+        Path to a resampled SQLite or version 2 HDF5 database. Pass an
+        explicit ``.h5`` or ``.hdf5`` path for HDF5. By default PICASO
+        searches the configured reference directory for a SQLite file.
     raman_db : str 
         Filename of raman opacity cross section 
         Default is none which pulls opacity file that comes with distribution 

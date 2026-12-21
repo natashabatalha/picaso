@@ -381,7 +381,7 @@ class OpacityFile:
     def _read_header(self, wave_range, resample):
         f = self._file
         if "header/format_version" not in f or f["header/format_version"].asstr()[()] != FORMAT_VERSION:
-            raise ValueError("Expected version 2 HDF5 opacities. Reconvert the SQLite database.")
+            raise ValueError("Expected version 2 HDF5 opacities. Use convert_sqlite_to_hdf5 to create a file from SQLite.")
         h = f["header"]
         for field, expected in (
             ("opacity_type", "molecular+continuum"), ("pressure_unit", "bar"),

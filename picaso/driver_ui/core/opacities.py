@@ -106,8 +106,8 @@ def opacity_figure(path, molecules, continuum, temperatures, pressures, wave_ran
     Plotly figure of the requested cross sections, plus a list of (level, message) notes.
 
     Molecules are drawn for every temperature/pressure combination, at the nearest grid point.
-    Continuum (CIA) opacities have no pressure dependence and different units, so they go on a
-    second y axis, once per temperature.
+    Continuum opacities are plotted once per temperature. HDF5 cross sections
+    share the molecular axis. Binary coefficients use a separate scale.
 
     `observations` ({name: (wavenumber, y, error)}, see read_observations) are drawn in a panel
     half the height of the cross sections, directly above them on a shared x axis.
