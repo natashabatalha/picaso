@@ -540,8 +540,9 @@ class ATMSETUP():
             dz[i] = scale_h*(np.log(plevel[i]/ plevel[i-1]))#plevel[i+1]/ plevel[i]))
             z[i-1] = z[i] + dz[i]
 
+        #dz[i] is the shell between levels i-1 and i, whichever way z was integrated
+        dz[1:] = z[:-1] - z[1:]
         dz[0]=dz[1]#NB
-        dz[-1]=dz[-2]#NB
 
         self.level['z'] = z
         self.level['dz'] = dz
