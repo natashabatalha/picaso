@@ -1214,7 +1214,7 @@ def input_xarray(xr_usr, opacity,calculation='planet',approx_kwargs={}):
     case = jdi.input_xarray(xr_user)
     case.spectrum(opacity,calculation='transit_depth')
     """
-    planet_params = eval(xr_usr.attrs['planet_params'])
+    planet_params = json.loads(xr_usr.attrs['planet_params'])
 
     case = inputs(calculation = calculation)
     case.phase_angle(0) #radians
@@ -1238,8 +1238,8 @@ def input_xarray(xr_usr, opacity,calculation='planet',approx_kwargs={}):
     #define gravity
     
     if 'brown' not in calculation:
-        stellar_params = eval(xr_usr.attrs['stellar_params'])
-        orbit_params = eval(xr_usr.attrs.get('orbit_params',"""{}"""))
+        stellar_params = json.loads(xr_usr.attrs['stellar_params'])
+        orbit_params = json.loads(xr_usr.attrs.get('orbit_params',"""{}"""))
         steff = _finditem(stellar_params,'steff')
         feh = _finditem(stellar_params,'feh')
         logg = _finditem(stellar_params,'logg')
