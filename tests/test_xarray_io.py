@@ -5,6 +5,8 @@ xarray itself, so the round trip works without the original file or any stellar 
 
 Uses the mini H2O/CO2 opacity db in git.
 """
+import json
+
 import astropy.units as u
 import numpy as np
 import pytest
@@ -93,3 +95,24 @@ def test_clouds_round_trip_with_their_coordinates(mini_opacity, tmp_path):
                                    case.inputs['clouds']['profile'][key].values, rtol=1e-12)
     again = reloaded.spectrum(mini_opacity, calculation='thermal', full_output=True)
     np.testing.assert_allclose(again['thermal'], out['thermal'], rtol=1e-10)
+
+
+def test_null_in_params(mini_opacity, tmp_path):
+    """JSON null, e.g. from a parameter that is None, can be read back."""
+    case = planet(mini_opacity, write_blackbody_star(tmp_path / 'my_star.txt'))
+    ds = jdi.output_xarray(case.spectrum(mini_opacity, calculation='thermal', full_output=True), case)
+    params = {**json.loads(ds.attrs['planet_params']), 'my_note': None}
+    ds.attrs['planet_params'] = json.dumps(params)
+    reloaded = jdi.input_xarray(ds, mini_opacity)
+    assert reloaded.inputs['planet']['gravity'] == pytest.approx(case.inputs['planet']['gravity'], rel=1e-6)
+
+
+@pytest.mark.parametrize('attr', ['planet_params', 'stellar_params', 'orbit_params'])
+def test_params_are_not_run_as_code(mini_opacity, tmp_path, capsys, attr):
+    """The attributes of a file from someone else are data, not Python code."""
+    case = planet(mini_opacity, write_blackbody_star(tmp_path / 'my_star.txt'))
+    ds = jdi.output_xarray(case.spectrum(mini_opacity, calculation='thermal', full_output=True), case)
+    ds.attrs[attr] = f"print('code ran') or {ds.attrs.get(attr, '{}')}"
+    with pytest.raises(json.JSONDecodeError):
+        jdi.input_xarray(ds, mini_opacity)
+    assert 'code ran' not in capsys.readouterr().out
